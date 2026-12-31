@@ -19,7 +19,6 @@ import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebu
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
-import { holdTakeovers } from '../storage/commitTakeover.testSupport'
 import type { NativeGenerationPort, NativeGenerationProof, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
 import { submitNativeInput } from '../storage/nativeInput'
@@ -63,7 +62,6 @@ configurePersistentDataRuntime({ nativeGeneration: {
     cancel: async (_ticket, reason) => { sendCancels.push(reason); return sendEnded },
 } as Partial<NativeGenerationPort> as NativeGenerationPort })
 const runtime = getPersistentDataRuntime()
-const takeovers = holdTakeovers(store)
 const live = () => getDatabase().characters[1].chats[0]
 const stored = async () => (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
 /** Opens a character the way the character list does. */
@@ -138,8 +136,8 @@ function native(runs: readonly (readonly Part[] | NativeInteractionReply)[], los
         return reply
     }
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-        const reply = await takeovers.invoke(rest => answer(command, rest), args)
-        const key = JSON.stringify([command, { ...args, takeover: undefined }])
+        const reply = await answer(command, args)
+        const key = JSON.stringify([command, args])
         if (lose && command !== 'native_script_input_host_exchange' && !lost.has(key)) {
             lost.add(key)
             throw new Error('Synthetic lost reply')
@@ -186,8 +184,6 @@ beforeEach(async () => {
 afterEach(async () => {
     boundary.native = false
     await runtime.retryCommittedWorkingSetRefresh()
-    // Whatever became of an answer, its lease ends.
-    await vi.waitFor(() => expect(takeovers.open.size).toBe(0))
     boundary.invoke.mockReset()
     boundary.send.mockReset()
     alertStore.set({ type: 'none', msg: '' })
@@ -227,40 +223,6 @@ describe('runChatInteraction', () => {
         expect(starts[0]).toMatchObject({ ...TARGET, expectedRevision: before.revision, step: {
             action: press, effectivePresetId: 'preset', host: { pageCalls: true, localMiniLM: true, cbs: { triggerId: 'row-1' } } } })
         expect(run.steps()).toEqual(lose ? ['start', 'start', 1, 1, 2, 2] : ['start', 1, 2])
-    })
-
-    it('draws what a button changed once it is stored, while the cursor and the end of its lease still wait', async () => {
-        const bookkeeping = deferred<void>()
-        const answer = deferred<void>()
-        const waits: string[] = []
-        const slow = async (name: string) => { waits.push(name); await bookkeeping.promise }
-        const leases = store.heldRevisions!.open
-        vi.spyOn(store.heldRevisions!, 'open').mockImplementation(held => {
-            const lease = leases(held)
-            return { ...lease, release: async () => { await slow('lease'); await lease.release() } }
-        })
-        store.commitWorkingSetChangeCursor = () => slow('cursor')
-        const run = native([[{ variables: { $a: '1' }, end: {} }], [{ variables: { $b: '2' }, end: {} }]])
-        const invoke = boundary.invoke.getMockImplementation()!
-        boundary.invoke.mockImplementation(async (command: string, args: { request?: Request }) => {
-            const reply = await invoke(command, args)
-            if (args.request?.step.segment) await answer.promise
-            return reply
-        })
-        const pressed = runChatInteraction({ kind: 'button', data: 'go' }, () => 1, operations())
-        await vi.waitFor(async () => expect((await stored()).scriptstate).toEqual({ $a: '1' }))
-        expect(live().scriptstate ?? {}).toEqual({})
-        expect(get(ReloadChatPointer)).toEqual({})
-        answer.resolve()
-        await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 1: 1 }))
-        expect(live().scriptstate).toEqual({ $a: '1' })
-        await pressed
-        await runChatInteraction(press, () => 0, operations())
-        expect(live().scriptstate).toEqual({ $a: '1', $b: '2' })
-        expect(run.steps()).toEqual(['start', 1, 'start', 1])
-        expect(waits).toEqual(['cursor', 'lease', 'lease'])
-        delete store.commitWorkingSetChangeCursor
-        bookkeeping.resolve()
     })
 
     it('waits for starting plugins, and runs while plugins wait for the first sync', async () => {

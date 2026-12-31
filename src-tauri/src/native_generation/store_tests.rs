@@ -391,7 +391,7 @@ async fn a_send_of_an_ended_process_is_listed_as_recovering_until_its_reply_is_s
         assert!(listed.len() == 1 && listed[0].recovering);
         let status = look().await.unwrap();
         assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Running, true, true));
-        assert_eq!(commands::proof(app.handle().clone(), owner.ticket.clone()).await.unwrap().at, "issued");
+        assert_eq!(commands::proof(app.handle().clone(), owner.ticket.clone(), None).await.unwrap().at, "issued");
     }
     with_store_mut(app.state(), |store| { accept_rows(store); Ok(()) }).unwrap();
     let status = look().await.unwrap();
@@ -765,8 +765,9 @@ fn effects_owner(store: &mut PersistentStore, intent: &OllamaIntent) -> Owner {
     }
 }
 
-fn verified_receipt(store: &mut PersistentStore, ticket: &Ticket) -> NormalizationReceipt {
-    match service::resolve_normalization(store, ticket).unwrap().evidence { NormalizationEvidence::Verified(receipt) => receipt, other => panic!("{other:?}") }
+fn projection_lease(store: &mut PersistentStore) -> GenerationLease {
+    let revision = store.revision().unwrap();
+    GenerationLease { token: store.acquire_revision(revision).unwrap().lease, revision }
 }
 
 fn long_window_fixture() -> (tempfile::TempDir, PersistentStore, OllamaIntent, StoredWindow) {
@@ -808,6 +809,11 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
     let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0, expected.start, expected.start + 2]).unwrap();
+    assert_eq!(witness.original_count, rows.len());
+    assert_eq!(witness.rows[0].original_index, 0);
+
     let Start::Started { owner, history, .. } = store.generation_resume_preparation(&ticket).unwrap() else {
         panic!("reopened reservation lost its history");
     };
@@ -818,12 +824,15 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
     let after = effects_conversation(&store);
     let saved = after["message"].as_array().unwrap();
     assert_eq!(raw_window_prefix(&store, &intent.target, expected.start), raw_prefix);
-    assert_eq!(verified_receipt(&mut store, &ticket).receipt_revision, store.revision().unwrap());
+    let current = projection_lease(&mut store);
+    let mapping = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert_eq!(mapping.rows.len(), 2);
     let mut suffix = rows[expected.start..].to_vec();
-    for offset in [0, 2] {
-        let assigned = &saved[expected.start + offset]["chatId"];
-        assert!(canonical_uuid(assigned.as_str().unwrap()));
-        suffix[offset]["chatId"] = assigned.clone();
+    for (delta, (offset, state)) in mapping.rows.iter().zip([(0, OriginalIdState::Present), (2, OriginalIdState::Null)]) {
+        assert_eq!((delta.original_index, delta.current_index), (expected.start + offset, expected.start + offset));
+        assert_eq!(delta.original_id_state, state);
+        assert!(canonical_uuid(&delta.assigned_id));
+        suffix[offset]["chatId"] = json!(delta.assigned_id);
     }
     assert_ne!(suffix[0]["chatId"], suffix[2]["chatId"]);
     assert_eq!(&saved[expected.start..], suffix);
@@ -884,10 +893,10 @@ fn bounded_history_walk_stops_at_token_budget_or_extension_reset() {
         AND conversation_id=?4 AND message_index=?5",
         params![r#"{"role":"user","data":1e400}"#, intent.target.library_identity, intent.target.character_id,
             intent.target.conversation_id, (expected.start - 1) as i64]).unwrap(), 1);
-    let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    let lease = projection_lease(&mut store);
     let total = expected.start + 3;
     let mut selector = Selector::new(total, 1.0, 1.0);
-    let walk = |selector: &Selector, max_bytes| store.generation_walk_history(&intent.target.character_id, &intent.target.conversation_id, &lease, selector.clone(),
+    let walk = |selector: &Selector, max_bytes| store.generation_walk_history(&intent.target.character_id, &intent.target.conversation_id, &lease.token, selector.clone(),
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase), max_bytes);
     let (window, rows) = walk(&selector, usize::MAX).unwrap();
     assert_eq!(window, StoredWindow { start: total - 1, ended_at_all_before: false });
@@ -1529,10 +1538,30 @@ fn reserve_window_counts_the_anthropic_capture_with_claude_unless_the_global_ove
     }
 }
 
-fn normalization_reserved(patch: Value) -> (tempfile::TempDir, PersistentStore, Ticket) {
+fn projection_reserved(patch: Value) -> (tempfile::TempDir, PersistentStore, Ticket, GenerationLease, NormalizationWitness) {
     let (directory, mut store, intent) = effects_fixture(patch);
     let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
-    (directory, store, ticket)
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &(0..8).collect::<Vec<_>>()).unwrap();
+    (directory, store, ticket, original, witness)
+}
+
+fn projected(store: &PersistentStore, ticket: &Ticket, witness: &NormalizationWitness, original: &GenerationLease, current: &GenerationLease) -> NormalizationProjectionResult {
+    let before = journal_body(store);
+    let revision = store.revision().unwrap();
+    let device_revision = store.device_store().unwrap().revision().unwrap();
+    let readers = store.revision_leases.len();
+    let result = service::project_normalization(store, ticket, witness, original, current).unwrap();
+    assert_eq!(journal_body(store), before);
+    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(store.device_store().unwrap().revision().unwrap(), device_revision);
+    assert_eq!(store.revision_leases.len(), readers);
+    result
+}
+
+fn mapped(result: NormalizationProjectionResult) -> NormalizationProjection {
+    assert!(matches!(result.evidence, NormalizationEvidence::Verified(_)), "{result:?}");
+    match result.mapping { NormalizationMapping::Mapped(value) => value, other => panic!("{other:?}") }
 }
 
 fn edit_effect_history(store: &mut PersistentStore, start: i64, delete_count: i64, messages: Vec<Value>) {
@@ -1543,43 +1572,215 @@ fn edit_effect_history(store: &mut PersistentStore, start: i64, delete_count: i6
 }
 
 #[test]
-fn normalization_keeps_its_receipt_over_later_metadata_and_output() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({}));
-    let PreparedGeneration::Ready { owner, .. } = service::prepare_reserved_ollama(&mut store, &ticket).unwrap() else { panic!("not ready") };
-    let receipt = verified_receipt(&mut store, &ticket);
-    assert_eq!(receipt.receipt_revision, store.revision().unwrap());
-    store.commit(&WorkingSetCommit { expected_revision: receipt.receipt_revision,
-        unit_mutations: Some(vec![lww::UnitMutation::Set { key: UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko") },
-            lww::UnitMutation::Set { key: UnitKey::new(&["conversation", "character", "conversation", "note"]).unwrap(), value: json!("new metadata") }]),
-        ..Default::default() }).unwrap();
-    assert_eq!(verified_receipt(&mut store, &ticket), receipt);
-    let status = store.generation_checkpoint(&owner, &checkpoint(1, "owned output")).unwrap();
-    assert!(status.committed_revision.unwrap() > receipt.receipt_revision);
-    assert_eq!(verified_receipt(&mut store, &ticket), receipt);
-    assert_eq!(effects_conversation(&store)["note"], "new metadata");
+fn normalization_projection_reconstructs_compacted_assignments_without_writes_or_history_payloads() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
+    let before = effects_conversation(&store);
+    assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
+    assert!(matches!(store.generation_record(&ticket).unwrap().preparation.unwrap().normalization, Normalization::Settled { receipt: Some(_) }));
+    let current = projection_lease(&mut store);
+    let result = projected(&store, &ticket, &witness, &original, &current);
+    assert_eq!(projected(&store, &ticket, &witness, &original, &current), result);
+    let value = mapped(result);
+    let after = effects_conversation(&store);
+    let ids = assert_nullish_effect(&before, &after);
+    assert_eq!(value.rows.iter().map(|row| row.assigned_id.clone()).collect::<Vec<_>>(), ids);
+    assert_eq!(value.rows.iter().map(|row| row.original_index).collect::<Vec<_>>(), vec![0, 1, 4, 6]);
+    assert_eq!(value.rows.iter().map(|row| row.original_id_state.clone()).collect::<Vec<_>>(), vec![OriginalIdState::Missing, OriginalIdState::Null, OriginalIdState::Null, OriginalIdState::Missing]);
+    for row in &value.rows {
+        assert_eq!(row.current_index, row.original_index);
+        assert_eq!(row.original_row_hash, row_hash(&before["message"][row.original_index]).unwrap());
+    }
+    assert_eq!((value.baseline_revision, value.receipt_revision, value.projected_revision), (original.revision, current.revision, current.revision));
+    assert_eq!((value.original_count, value.current_count, value.prefix_count), (8, 8, 8));
+    let subset = service::capture_normalization_witness(&store, &ticket, &original, &[4]).unwrap();
+    assert_eq!(mapped(projected(&store, &ticket, &subset, &original, &current)).rows, vec![value.rows[2].clone()]);
+    store.release_revision(&current.token).unwrap();
+    store.release_revision(&original.token).unwrap();
+    assert!(store.revision_leases.is_empty());
 }
 
 #[test]
-fn normalization_requires_its_actual_receipt() {
-    for corruption in ["missing", "digest", "revision"] {
-        let (_directory, mut store, ticket) = normalization_reserved(json!({}));
+fn normalization_projection_keeps_receipt_revision_distinct_from_metadata_and_output_progress() {
+    let mut database = super::preparation_tests::database(&json!({"messages":super::preparation_tests::cases()["effectMessages"]}));
+    let mut other = database["characters"][0]["chats"][0].clone(); other["id"] = json!("other");
+    database["characters"][0]["chats"].as_array_mut().unwrap().push(other);
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &(0..8).collect::<Vec<_>>()).unwrap();
+    let PreparedGeneration::Ready { owner, .. } = service::prepare_reserved_ollama(&mut store, &ticket).unwrap() else { panic!("not ready") };
+    let receipt_revision = store.revision().unwrap();
+    store.commit(&WorkingSetCommit { expected_revision: receipt_revision,
+        unit_mutations: Some(vec![lww::UnitMutation::Set { key: UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko") },
+            lww::UnitMutation::Set { key: UnitKey::new(&["conversation", "character", "conversation", "note"]).unwrap(), value: json!("new metadata") },
+            lww::UnitMutation::Set { key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(), value: json!({"newer":"variable"}) }]),
+        conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "other".into(),
+            start: 0, delete_count: 1, messages: vec![json!({"role":"user","data":"Other conversation edit.","chatId":"other-edit"})],
+            conversation: None, configured_index: None, patch: None }]),
+        ..Default::default() }).unwrap();
+    let metadata = projection_lease(&mut store);
+    let value = mapped(projected(&store, &ticket, &witness, &original, &metadata));
+    assert_eq!(value.receipt_revision, receipt_revision);
+    assert!(value.projected_revision > receipt_revision);
+    let status = store.generation_checkpoint(&owner, &checkpoint(1, "owned output")).unwrap();
+    let output = projection_lease(&mut store);
+    let value = mapped(projected(&store, &ticket, &witness, &original, &output));
+    assert_eq!(value.receipt_revision, receipt_revision);
+    assert_eq!(Some(value.projected_revision), status.committed_revision);
+    assert_eq!((value.current_count, value.prefix_count), (9, 8));
+    assert!(value.rows.iter().all(|row| row.current_index < 8));
+    store.generation_checkpoint(&owner, &checkpoint(2, "owned output")).unwrap();
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &output)), value);
+    assert_eq!(effects_conversation(&store)["note"], "new metadata");
+    assert_eq!(effects_conversation(&store)["scriptstate"], json!({"newer":"variable"}));
+    assert_eq!(store.read_conversation("character", "other", None).unwrap().unwrap().value["message"][0]["data"], "Other conversation edit.");
+}
+
+#[test]
+fn normalization_projection_rejects_foreign_duplicate_origin_and_same_value_aba() {
+    for change in ["duplicate-insert", "append", "aba", "delete", "reorder", "owner-delete"] {
+        let duplicate = json!({"role":"char","data":"Same disabled row.","chatId":"duplicate","disabled":true});
+        let database = super::preparation_tests::database(&json!({"messages":[
+            {"role":"user","data":"Question."}, duplicate, duplicate,
+        ]}));
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&database);
+        let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+        let original = projection_lease(&mut store);
+        let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0, 1, 2]).unwrap();
         service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
-        let receipt = verified_receipt(&mut store, &ticket);
+        let before = effects_conversation(&store);
+        let normalized = before["message"].as_array().unwrap().clone();
+        let current = projection_lease(&mut store);
+        assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).prefix_count, 3);
+        match change {
+            "duplicate-insert" => edit_effect_history(&mut store, 2, 0, vec![duplicate.clone()]),
+            "append" => edit_effect_history(&mut store, 3, 0, vec![duplicate.clone()]),
+            "aba" => {
+                let mut row = normalized[0].clone(); row["data"] = json!("changed");
+                edit_effect_history(&mut store, 0, 1, vec![row]);
+                edit_effect_history(&mut store, 0, 1, vec![normalized[0].clone()]);
+            }
+            "delete" => edit_effect_history(&mut store, 0, 1, Vec::new()),
+            "owner-delete" => {
+                store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                    conversations: Some(vec![ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() }]), ..Default::default() }).unwrap();
+                let recreate = store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                    conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
+                        start: 0, delete_count: 0, messages: normalized.clone(), conversation: Some(before), configured_index: None, patch: None }]), ..Default::default() });
+                assert!(matches!(recreate, Err(StoreError::Validation { message }) if message == "retired-record-id"));
+            }
+            _ => edit_effect_history(&mut store, 0, 3, vec![normalized[1].clone(), normalized[0].clone(), normalized[2].clone()]),
+        }
+        if change == "duplicate-insert" {
+            assert_eq!(&effects_conversation(&store)["message"].as_array().unwrap()[..3], normalized);
+        }
+        let changed = projection_lease(&mut store);
+        let result = projected(&store, &ticket, &witness, &original, &changed);
+        assert!(matches!(result.evidence, NormalizationEvidence::Verified(_)), "{change}: {result:?}");
+        assert_eq!(result.mapping, unavailable(if change == "owner-delete" { ProjectionUnavailable::HistoryChanged } else { ProjectionUnavailable::MessageFenceChanged }), "{change}");
+    }
+}
+
+#[test]
+fn normalization_projection_refuses_stale_or_foreign_leases_and_forged_resident_witnesses() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
+    service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
+    let current = projection_lease(&mut store);
+    let old = projected(&store, &ticket, &witness, &original, &original);
+    assert!(matches!(old.evidence, NormalizationEvidence::Recorded(_)));
+    assert_eq!(old.mapping, unavailable(ProjectionUnavailable::StaleLease));
+    for field in ["hash", "index", "nullish", "count", "target", "identity"] {
+        let mut bad = witness.clone();
+        match field {
+            "hash" => bad.rows[0].row_hash = "0".repeat(64),
+            "index" => bad.rows[0].original_index = 1,
+            "nullish" => bad.rows[0].id_state = OriginalIdState::Null,
+            "count" => bad.original_count += 1,
+            "target" => bad.target.conversation_id = "another".into(),
+            _ => bad.identity.store_id = "another".into(),
+        }
+        let result = projected(&store, &ticket, &bad, &original, &current);
+        assert!(matches!(result.mapping, NormalizationMapping::Unavailable(ProjectionUnavailable::InvalidWitness | ProjectionUnavailable::IdentityChanged)), "{field}: {result:?}");
+    }
+    let (_other_dir, mut other, _) = effects_fixture(json!({}));
+    let foreign = projection_lease(&mut other);
+    assert_eq!(projected(&store, &ticket, &witness, &foreign, &current).mapping, unavailable(ProjectionUnavailable::LeaseUnavailable));
+    let wrong_revision = GenerationLease { revision: current.revision, ..original.clone() };
+    assert_eq!(projected(&store, &ticket, &witness, &wrong_revision, &current).mapping, unavailable(ProjectionUnavailable::StaleLease));
+    store.release_revision(&original.token).unwrap();
+    let result = projected(&store, &ticket, &witness, &original, &current);
+    assert!(matches!(result.evidence, NormalizationEvidence::Recorded(_)));
+    assert_eq!(result.mapping, unavailable(ProjectionUnavailable::LeaseUnavailable));
+}
+
+#[test]
+fn normalization_witness_requires_exact_reserved_baseline_revision() {
+    let (_directory, mut store, mut intent) = effects_fixture(json!({}));
+    let earlier = projection_lease(&mut store);
+    store.commit(&WorkingSetCommit { expected_revision: earlier.revision,
+        root_mutations: Some(vec![super::super::RootMutation::Set { key: "language".into(), value: json!("ko") }]), ..Default::default() }).unwrap();
+    intent.target.expected_revision = store.revision().unwrap();
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    assert_error(service::capture_normalization_witness(&store, &ticket, &earlier, &[0]), "projection-stale-lease");
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0]).unwrap();
+    service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
+    let current = projection_lease(&mut store);
+    assert_eq!(projected(&store, &ticket, &witness, &earlier, &current).mapping, unavailable(ProjectionUnavailable::StaleLease));
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).rows.len(), 1);
+}
+
+#[test]
+fn normalization_projection_enforces_exact_small_history_and_resident_bounds() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
+    service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
+    let current = projection_lease(&mut store);
+    let bytes: usize = effects_conversation(&store)["message"].as_array().unwrap().iter().map(|row| serde_json::to_vec(row).unwrap().len()).sum();
+    let exact = ProjectionLimits { history_bytes: bytes, resident_rows: 8 };
+    assert_eq!(mapped(store.generation_project_normalization_limited(&ticket, &witness, &original, &current, exact).unwrap()).rows.len(), 4);
+    for limits in [ProjectionLimits { history_bytes: bytes - 1, ..exact }, ProjectionLimits { resident_rows: 7, ..exact }] {
+        assert_eq!(store.generation_project_normalization_limited(&ticket, &witness, &original, &current, limits).unwrap().mapping, unavailable(ProjectionUnavailable::Limit));
+    }
+    let before = journal_body(&store);
+    assert_error(store.generation_capture_normalization_witness_limited(&ticket, &original, &[0, 1], ProjectionLimits { resident_rows: 1, ..exact }), "projection-limit");
+    assert_error(service::capture_normalization_witness(&store, &ticket, &original, &[1, 1]), "projection-witness");
+    assert_error(service::capture_normalization_witness(&store, &ticket, &original, &[8]), "projection-witness");
+    assert_eq!(journal_body(&store), before);
+}
+
+#[test]
+fn normalization_projection_requires_actual_receipt_and_exact_reconstructed_commit() {
+    for corruption in ["missing", "digest", "revision", "reconstruction"] {
+        let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
+        service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
+        let previous = store.generation_record(&ticket).unwrap();
+        let NormalizationEvidence::Recorded(receipt) = normalization_evidence(&previous).unwrap() else { panic!("no receipt") };
         match corruption {
             "missing" => { store.connection.execute("DELETE FROM lww_requests WHERE request_id=?1", [&receipt.request_id]).unwrap(); }
             "revision" => { store.connection.execute("UPDATE lww_requests SET revision=revision+1 WHERE request_id=?1", [&receipt.request_id]).unwrap(); }
-            _ => { store.connection.execute("UPDATE lww_requests SET digest=?2 WHERE request_id=?1", params![receipt.request_id, "0".repeat(64)]).unwrap(); }
+            _ => {
+                store.connection.execute("UPDATE lww_requests SET digest=?2 WHERE request_id=?1", params![receipt.request_id, "0".repeat(64)]).unwrap();
+                if corruption == "reconstruction" {
+                    let mut changed = previous.clone();
+                    let Normalization::Settled { receipt: Some((_, digest, _)) } = &mut changed.preparation.as_mut().unwrap().normalization else { unreachable!() };
+                    *digest = "0".repeat(64);
+                    store.generation_replace_record(&ticket, &previous, &changed).unwrap();
+                }
+            }
         }
+        let current = projection_lease(&mut store);
         let saved = effects_conversation(&store);
-        assert_error(service::resolve_normalization(&mut store, &ticket), "receipt-integrity");
-        assert_eq!(effects_conversation(&store), saved, "{corruption}");
+        let result = projected(&store, &ticket, &witness, &original, &current);
+        assert_eq!(result.mapping, unavailable(ProjectionUnavailable::ReceiptIntegrity), "{corruption}: {result:?}");
+        if corruption == "reconstruction" { assert!(matches!(result.evidence, NormalizationEvidence::Verified(_))); }
+        else { assert!(matches!(result.evidence, NormalizationEvidence::Recorded(_))); }
+        assert_eq!(effects_conversation(&store), saved);
     }
 }
 
 #[test]
 fn normalization_service_resolves_real_lost_ack_without_preparing_or_reassigning() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({}));
-    let before = effects_conversation(&store);
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
     let path = format!("$.journal.records.\"{}\".attempt", ticket.sequence.0);
     store.device_store().unwrap().connection().execute_batch(&format!(
         "CREATE TEMP TRIGGER projection_lost_ack BEFORE UPDATE ON device_settings
@@ -1589,44 +1790,49 @@ fn normalization_service_resolves_real_lost_ack_without_preparing_or_reassigning
          BEGIN SELECT RAISE(ABORT,'synthetic projection lost acknowledgement'); END;"
     )).unwrap();
     assert!(service::prepare_reserved_ollama(&mut store, &ticket).is_err());
-    let (saved, revision) = (effects_conversation(&store), store.revision().unwrap());
+    let saved = effects_conversation(&store);
+    let current = projection_lease(&mut store);
+    assert_eq!(projected(&store, &ticket, &witness, &original, &current).mapping, unavailable(ProjectionUnavailable::Pending));
     store.device_store().unwrap().connection().execute_batch("DROP TRIGGER projection_lost_ack").unwrap();
     let resolved = service::resolve_normalization(&mut store, &ticket).unwrap();
     assert!(matches!(resolved.evidence, NormalizationEvidence::Verified(_)));
     assert!(!resolved.status.preparation_ready && !resolved.status.pending_commit);
     assert_eq!(resolved.status.checkpoint.0, 0);
-    assert_eq!(assert_nullish_effect(&before, &saved).len(), 4);
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).rows.len(), 4);
     assert_eq!(service::resolve_normalization(&mut store, &ticket).unwrap(), resolved);
     assert_eq!(effects_conversation(&store), saved);
-    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(store.revision().unwrap(), current.revision);
 }
 
 #[test]
-fn normalization_distinguishes_no_effects_and_committed_failure_or_cancellation() {
+fn normalization_projection_distinguishes_no_effects_and_committed_failure_or_cancellation() {
     let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({})));
     let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
-    let revision = store.revision().unwrap();
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0]).unwrap();
+    assert_eq!(projected(&store, &ticket, &witness, &original, &original).mapping, unavailable(ProjectionUnavailable::Pending));
     service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
-    assert_eq!(service::resolve_normalization(&mut store, &ticket).unwrap().evidence, NormalizationEvidence::NoIdEffects);
+    let result = projected(&store, &ticket, &witness, &original, &original);
+    assert_eq!(result.evidence, NormalizationEvidence::NoIdEffects);
+    assert_eq!(result.mapping, NormalizationMapping::NoIdEffects);
     // Only the interaction effect committed.
-    assert_eq!(store.revision().unwrap(), revision + 1);
+    assert_eq!(store.revision().unwrap(), original.revision + 1);
     for failed in [false, true] {
-        let (_directory, mut store, ticket) = normalization_reserved(if failed { json!({"preset":{"maxContext":1}}) } else { json!({}) });
-        let before = effects_conversation(&store);
+        let patch = if failed { json!({"preset":{"maxContext":1}}) } else { json!({}) };
+        let (_directory, mut store, ticket, original, witness) = projection_reserved(patch);
         service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
         if !failed { service::cancel_generation(&mut store, &ticket).unwrap(); }
-        let resolved = service::resolve_normalization(&mut store, &ticket).unwrap();
-        assert_eq!(resolved.status.phase, if failed { Phase::Failed } else { Phase::Cancelled });
-        assert!(matches!(resolved.evidence, NormalizationEvidence::Verified(_)), "{resolved:?}");
-        assert_eq!(assert_nullish_effect(&before, &effects_conversation(&store)).len(), 4);
+        let current = projection_lease(&mut store);
+        let result = projected(&store, &ticket, &witness, &original, &current);
+        assert_eq!(result.status.as_ref().unwrap().phase, if failed { Phase::Failed } else { Phase::Cancelled });
+        assert_eq!(mapped(result).rows.len(), 4);
     }
 }
 
 #[test]
 fn normalization_resolution_distinguishes_terminal_nonissuance_from_active_or_unresolved_work() {
     for started in [false, true] {
-        let (_directory, mut store, ticket) = normalization_reserved(json!({}));
-        let revision = store.revision().unwrap();
+        let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
         if started { assert!(matches!(store.generation_start_preparation(&ticket).unwrap(), Start::Started { .. })); }
         let before = effects_conversation(&store);
         let journal = journal_body(&store);
@@ -1635,27 +1841,33 @@ fn normalization_resolution_distinguishes_terminal_nonissuance_from_active_or_un
         assert_eq!(active.status.phase, if started { Phase::Running } else { Phase::Reserved });
         assert!(!active.status.pending_commit);
         assert_eq!(journal_body(&store), journal);
+        assert_eq!(projected(&store, &ticket, &witness, &original, &original).mapping, unavailable(ProjectionUnavailable::Pending));
         assert_eq!(service::cancel_generation(&mut store, &ticket).unwrap().phase, Phase::Cancelled);
         let journal = journal_body(&store);
         let terminal = service::resolve_normalization(&mut store, &ticket).unwrap();
         assert_eq!(terminal.evidence, NormalizationEvidence::NoIdEffects);
         assert_eq!(terminal.status.phase, Phase::Cancelled);
         assert!(!terminal.status.pending_commit);
+        let projection = projected(&store, &ticket, &witness, &original, &original);
+        assert_eq!(projection.evidence, NormalizationEvidence::NoIdEffects);
+        assert_eq!(projection.mapping, NormalizationMapping::NoIdEffects);
         assert_eq!(service::resolve_normalization(&mut store, &ticket).unwrap(), terminal);
         assert_eq!(journal_body(&store), journal);
         assert_eq!(effects_conversation(&store), before);
-        assert_eq!(store.revision().unwrap(), revision);
+        assert_eq!(store.revision().unwrap(), original.revision);
     }
-    let (_directory, mut store, ticket) = normalization_reserved(json!({}));
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
     let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("not started") };
     let (attempt, _) = interrupt_ids_after_intent(&mut store, &owner);
     let issued = store.generation_record(&ticket).unwrap();
     assert_eq!(issued.attempt.as_ref(), Some(&attempt));
     let mut terminal = issued.clone(); terminal.phase = Phase::Cancelled;
     store.generation_replace_record(&ticket, &issued, &terminal).unwrap();
-    let unresolved = store.generation_record(&ticket).unwrap();
-    assert_eq!(normalization_evidence(&unresolved).unwrap(), NormalizationEvidence::Pending);
-    assert_eq!(unresolved.attempt, Some(attempt));
+    let unresolved = projected(&store, &ticket, &witness, &original, &original);
+    assert_eq!(unresolved.evidence, NormalizationEvidence::Pending);
+    assert_eq!(unresolved.mapping, unavailable(ProjectionUnavailable::Pending));
+    assert!(unresolved.status.unwrap().pending_commit);
+    assert_eq!(store.generation_record(&ticket).unwrap().attempt, Some(attempt));
 }
 
 #[test]
@@ -1680,7 +1892,7 @@ fn normalization_resolution_restart_settles_unissued_preparation_without_id_effe
         assert_eq!(resolved.status.committed_revision, None);
         return;
     }
-    let (directory, mut store, ticket) = normalization_reserved(json!({}));
+    let (directory, mut store, ticket, _original, _witness) = projection_reserved(json!({}));
     assert!(matches!(store.generation_start_preparation(&ticket).unwrap(), Start::Started { .. }));
     std::fs::write(directory.path().join("unissued-restart.json"), serde_json::to_vec(&json!({"ticket":ticket})).unwrap()).unwrap();
     drop(store);
@@ -1688,11 +1900,12 @@ fn normalization_resolution_restart_settles_unissued_preparation_without_id_effe
 }
 
 #[test]
-fn normalization_keeps_recorded_truth_after_library_or_binding_change() {
+fn normalization_projection_keeps_recorded_truth_after_library_or_binding_change() {
     for replacement in [false, true] {
-        let (_directory, mut store, ticket) = normalization_reserved(json!({}));
+        let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
         service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
-        let receipt = verified_receipt(&mut store, &ticket);
+        let resolved = service::resolve_normalization(&mut store, &ticket).unwrap();
+        let NormalizationEvidence::Verified(receipt) = resolved.evidence else { panic!("not verified") };
         if replacement {
             let stage = store.replace_begin().unwrap();
             store.replace_put_root(&stage.staging_id, &json!({"syntheticReplacement":true})).unwrap();
@@ -1704,6 +1917,10 @@ fn normalization_keeps_recorded_truth_after_library_or_binding_change() {
                 &super::super::sync_selection::BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(),
                     target: super::super::sync_selection::SyncTarget::None, library_id: None, target_id: None, inspection_id: None, initial_publication: false }).unwrap();
         }
+        let current = projection_lease(&mut store);
+        let result = projected(&store, &ticket, &witness, &original, &current);
+        assert_eq!(result.evidence, NormalizationEvidence::Recorded(receipt.clone()));
+        assert_eq!(result.mapping, unavailable(ProjectionUnavailable::IdentityChanged));
         let before = journal_body(&store);
         assert_eq!(service::resolve_normalization(&mut store, &ticket).unwrap().evidence, NormalizationEvidence::Recorded(receipt));
         assert_eq!(journal_body(&store), before);
@@ -1711,55 +1928,98 @@ fn normalization_keeps_recorded_truth_after_library_or_binding_change() {
 }
 
 #[test]
-fn normalization_keeps_its_receipt_through_a_pending_output_receipt() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({}));
+fn normalization_projection_uses_one_pinned_snapshot_across_a_real_output_commit() {
+    let (_directory, mut store, intent) = effects_fixture(json!({}));
+    let mut writer = store.open_native_job_store().unwrap();
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0, 4]).unwrap();
     let PreparedGeneration::Ready { owner, .. } = service::prepare_reserved_ollama(&mut store, &ticket).unwrap() else { panic!("not ready") };
-    let receipt = verified_receipt(&mut store, &ticket);
-    let committed = checkpoint_with_lagging_journal(&mut store, &owner);
-    let resolved = service::resolve_normalization(&mut store, &ticket).unwrap();
-    assert_eq!(resolved.status, committed);
-    assert_eq!(resolved.evidence, NormalizationEvidence::Verified(receipt));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let writing = thread::spawn(move || {
+        lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            entered_tx.send(()).unwrap(); release_rx.recv().unwrap();
+        })));
+        writer.generation_checkpoint(&owner, &checkpoint(1, "owned output")).unwrap()
+    });
+    entered_rx.recv().unwrap();
+    let pinned_before_output = projection_lease(&mut store);
+    release_tx.send(()).unwrap();
+    let committed = writing.join().unwrap();
+    let old = projected(&store, &ticket, &witness, &original, &pinned_before_output);
+    assert!(matches!(old.evidence, NormalizationEvidence::Verified(_)));
+    assert!(matches!(old.mapping, NormalizationMapping::Unavailable(ProjectionUnavailable::MessageFenceChanged | ProjectionUnavailable::StaleLease)));
+    let current = projection_lease(&mut store);
+    let value = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert_eq!(Some(value.projected_revision), committed.committed_revision);
+    assert_eq!(value.current_count, 9);
+    assert!(value.rows.iter().all(|row| row.current_index < 8));
 }
 
 #[test]
-fn normalization_restart_keeps_receipt() {
-    const TEST: &str = "normalization_restart_keeps_receipt";
+fn normalization_projection_waits_for_a_pending_output_receipt_without_losing_id_evidence() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
+    let PreparedGeneration::Ready { owner, .. } = service::prepare_reserved_ollama(&mut store, &ticket).unwrap() else { panic!("not ready") };
+    let committed = checkpoint_with_lagging_journal(&mut store, &owner);
+    let current = projection_lease(&mut store);
+    let pending = projected(&store, &ticket, &witness, &original, &current);
+    assert_eq!(pending.mapping, unavailable(ProjectionUnavailable::Pending));
+    assert!(matches!(pending.evidence, NormalizationEvidence::Recorded(_)));
+    let resolved = service::resolve_normalization(&mut store, &ticket).unwrap();
+    assert_eq!(resolved.status, committed);
+    let value = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert!(value.receipt_revision < value.projected_revision);
+    assert_eq!(value.rows.len(), 4);
+}
+
+#[test]
+fn normalization_projection_restart_keeps_receipt_but_expires_original_lease() {
+    const TEST: &str = "normalization_projection_restart_keeps_receipt_but_expires_original_lease";
     if let Some(root) = restart_root(TEST) {
-        let input: Value = serde_json::from_slice(&std::fs::read(root.join("normalization-restart.json")).unwrap()).unwrap();
+        let input: Value = serde_json::from_slice(&std::fs::read(root.join("projection-restart.json")).unwrap()).unwrap();
         let ticket: Ticket = serde_json::from_value(input["ticket"].clone()).unwrap();
         let mut store = PersistentStore::open(&root).unwrap();
+        let record = store.generation_record(&ticket).unwrap();
+        let original = GenerationLease { token: input["token"].as_str().unwrap().into(), revision: input["revision"].as_i64().unwrap() };
+        let witness = NormalizationWitness { ticket: ticket.clone(), target: record.target.clone(), identity: projection_identity(&store.connection).unwrap(),
+            original_revision: original.revision, original_count: record.initial_count as usize, rows: Vec::new() };
         let resolved = service::resolve_normalization(&mut store, &ticket).unwrap();
         assert_eq!(resolved.status.phase, Phase::Interrupted);
         assert!(matches!(resolved.evidence, NormalizationEvidence::Verified(_)));
+        let current = projection_lease(&mut store);
+        let result = projected(&store, &ticket, &witness, &original, &current);
+        assert_eq!(result.mapping, unavailable(ProjectionUnavailable::LeaseUnavailable));
+        assert!(matches!(result.evidence, NormalizationEvidence::Recorded(_)));
         // The interaction effect and the ID commit.
-        assert_eq!(store.revision().unwrap(), input["revision"].as_i64().unwrap() + 2);
+        assert_eq!(current.revision, original.revision + 2);
         assert_eq!(effects_conversation(&store)["message"].as_array().unwrap().len(), 8);
         return;
     }
-    let (directory, mut store, ticket) = normalization_reserved(json!({}));
-    let revision = store.revision().unwrap();
+    let (directory, mut store, ticket, original, _witness) = projection_reserved(json!({}));
     service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
-    std::fs::write(directory.path().join("normalization-restart.json"), serde_json::to_vec(&json!({"ticket":ticket,"revision":revision})).unwrap()).unwrap();
+    std::fs::write(directory.path().join("projection-restart.json"), serde_json::to_vec(&json!({"ticket":ticket,"token":original.token,"revision":original.revision})).unwrap()).unwrap();
     drop(store);
     run_in_restarted_process(TEST, directory.path());
 }
 
 #[test]
-fn normalization_ticket_pruning_does_not_reexecute_or_erase_known_commit() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({}));
-    let target = store.generation_target(&ticket).unwrap();
+fn normalization_projection_ticket_pruning_does_not_reexecute_or_erase_known_commit() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
     service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
     service::cancel_generation(&mut store, &ticket).unwrap();
-    verified_receipt(&mut store, &ticket);
-    let (before, revision) = (effects_conversation(&store), store.revision().unwrap());
+    let known = service::resolve_normalization(&mut store, &ticket).unwrap();
+    let current = projection_lease(&mut store);
+    let before = effects_conversation(&store);
     for _ in 0..MAX_TERMINAL {
-        let mut target = target.clone(); target.expected_revision = revision;
+        let mut target = witness.target.clone(); target.expected_revision = current.revision;
         let later = store.generation_reserve(target).unwrap();
         service::cancel_generation(&mut store, &later).unwrap();
     }
-    assert_error(service::resolve_normalization(&mut store, &ticket), "expired-ticket");
+    assert_eq!(projected(&store, &ticket, &witness, &original, &current).mapping, unavailable(ProjectionUnavailable::ExpiredTicket));
+    assert!(matches!(known.evidence, NormalizationEvidence::Verified(_)));
     assert_eq!(effects_conversation(&store), before);
-    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(store.revision().unwrap(), current.revision);
 }
 
 fn assert_nullish_effect(before: &Value, after: &Value) -> Vec<String> {
@@ -4929,7 +5189,7 @@ fn metadata_patch(store: &PersistentStore, rows: Vec<(i64, Value)>, variables: O
 
 #[test]
 fn request_patch_replays_one_mixed_receipt_and_keeps_normalized_ids_through_retry_and_output() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({"root":{"useStreaming":false}}));
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({"root":{"useStreaming":false}}));
     let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
     let DispatchClaim::Issued { dispatch_id, .. } = store.generation_claim_dispatch(&owner, &lifecycle).unwrap() else { panic!("dispatch not issued") };
     let revision = store.revision().unwrap();
@@ -4965,11 +5225,16 @@ fn request_patch_replays_one_mixed_receipt_and_keeps_normalized_ids_through_retr
     for (id, expected) in [(patch.request_id, revision + 1), (second.request_id, revision + 2)] {
         assert!(evidence.receipts.iter().any(|receipt| receipt.request_id == id && receipt.revision == expected));
     }
-    let receipt = verified_receipt(&mut store, &ticket);
-    assert!([0, 1, 4, 6].iter().all(|index: &usize| canonical_uuid(rows[*index]["chatId"].as_str().unwrap())));
+    let current = projection_lease(&mut store);
+    let mapping = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert_eq!(mapping.rows.iter().map(|r| r.original_index).collect::<Vec<_>>(), [0, 1, 4, 6]);
+    for row in &mapping.rows {
+        assert_eq!(rows[row.current_index]["chatId"], row.assigned_id);
+    }
     store.generation_checkpoint(&owner, &checkpoint(1, "One answer")).unwrap();
     assert_eq!(store.generation_settle_owned(&owner, normal(1, "One answer")).unwrap().phase, Phase::Completed);
-    assert_eq!(verified_receipt(&mut store, &ticket), receipt);
+    let output = projection_lease(&mut store);
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &output)).rows, mapping.rows);
     let saved = stored_rows(&store);
     assert_eq!((&saved[..8], saved.len(), &saved[8]["data"]), (&rows[..], 9, &json!("One answer")));
     assert_eq!(effects_conversation(&store)["scriptstate"], variables);
@@ -5122,7 +5387,7 @@ fn request_patch_rejects_protected_writes_and_an_older_revision_and_joins_a_fore
 
 #[test]
 fn tool_calls_recover_cancelled_without_output_and_keep_normalization() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({
         "root":{"useStreaming":false}, "conversation":{"toolCalls":{"prior":{"response":[]}}}
     }));
     let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
@@ -5143,12 +5408,13 @@ fn tool_calls_recover_cancelled_without_output_and_keep_normalization() {
     assert_eq!(execution(&store, &ticket).output_receipt, None);
     assert_eq!(stored_rows(&store), rows);
     assert_eq!(effects_conversation(&store)["toolCalls"], json!({"prior":{"response":[]}, "roll":records[1].1}), "cancelled tool records");
-    assert_eq!(store.revision().unwrap(), revision + 1);
-    assert!(verified_receipt(&mut store, &ticket).receipt_revision <= revision);
+    let current = projection_lease(&mut store);
+    assert_eq!(current.revision, revision + 1);
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).projected_revision, current.revision);
     let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
     let keys = send_effect_unit_keys(&store.generation_target(&ticket).unwrap()).unwrap();
     assert!(evidence.affected_unit_keys.contains(&keys.tool_calls.as_str().to_owned()), "cancelled tool proof");
-    let receipt = evidence.receipts.iter().find(|receipt| receipt.revision == revision + 1).unwrap();
+    let receipt = evidence.receipts.iter().find(|receipt| receipt.revision == current.revision).unwrap();
     store.connection.execute("DELETE FROM lww_requests WHERE request_id=?1", [&receipt.request_id]).unwrap();
     assert_eq!(store.generation_effects_evidence(&ticket).unwrap(), None);
 }
@@ -5265,7 +5531,7 @@ fn tool_calls_survive_stop_while_the_streamed_tool_finishes() {
     for (preview, edit, existing) in [(true, false, false), (false, false, false), (true, true, false), (false, false, true)] {
         let mut calls = json!({"prior":{"response":[]}});
         if existing { calls["roll"] = tool_output_info().tool_calls.remove(0).1; }
-        let (_directory, mut store, ticket) = normalization_reserved(json!({
+        let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({
             "root":{"useStreaming":true}, "conversation":{"toolCalls":calls}
         }));
         let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
@@ -5296,9 +5562,10 @@ fn tool_calls_survive_stop_while_the_streamed_tool_finishes() {
         assert_eq!(effects_conversation(&store)["toolCalls"], expected, "late Stop record");
         assert_eq!(store.generation_settle_stream_owned_with_tools(&owner, decision, closing.output.as_ref(), &records).unwrap(), status);
         assert_eq!((status.phase, store.revision().unwrap()), (Phase::Cancelled, revision + 1));
-        assert!(verified_receipt(&mut store, &ticket).receipt_revision < acknowledged);
+        let current = projection_lease(&mut store);
+        assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).projected_revision, current.revision);
         let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
-        assert!(evidence.receipts.iter().any(|receipt| receipt.revision == revision + 1));
+        assert!(evidence.receipts.iter().any(|receipt| receipt.revision == current.revision));
     }
 }
 
@@ -5464,7 +5731,7 @@ fn staged_continue_replaces_the_tail_once_with_output_history_edits() {
 }
 
 #[test]
-fn windowed_continue_recovers_the_replacement_and_keeps_the_normalized_ids_before_it() {
+fn windowed_continue_recovers_the_replacement_and_only_maps_retained_normalized_ids() {
     use crate::native_generation::inputs::HistoryWindowRequest;
     let data = super::preparation_tests::database(&json!({ "messages": [
         {"role":"user","data":"Hidden.","chatId":"hidden","future":{"keep":true}},
@@ -5475,8 +5742,10 @@ fn windowed_continue_recovers_the_replacement_and_keeps_the_normalized_ids_befor
     let (directory, mut store, mut intent) = super::preparation_tests::stored(&data);
     intent.mode = SendMode::Continue { used_continue_tokens: 0 };
     intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 });
+    let original = projection_lease(&mut store);
     let hidden = raw_window_prefix(&store, &intent.target, 2);
     let (owner, _) = issued(&mut store, &intent);
+    let witness = service::capture_normalization_witness(&store, &owner.ticket, &original, &[2, 3]).unwrap();
     let dispatched = store.generation_status(&owner.ticket).unwrap();
     let continued = dispatched.continued_message_id.as_deref().unwrap();
     assert!(canonical_uuid(continued));
@@ -5492,8 +5761,12 @@ fn windowed_continue_recovers_the_replacement_and_keeps_the_normalized_ids_befor
     assert_eq!(store.generation_resolve_output(&owner, 1, &text_hash(&output.text)).unwrap(), exact);
     let settled = store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap();
     assert_eq!(settled.phase, Phase::Completed);
-    verified_receipt(&mut store, &owner.ticket);
-    assert!(canonical_uuid(prior["message"][2]["chatId"].as_str().unwrap()));
+    let current = projection_lease(&mut store);
+    let proof = mapped(projected(&store, &owner.ticket, &witness, &original, &current));
+    assert_eq!((proof.original_count, proof.current_count, proof.prefix_count), (4, 4, 3));
+    assert_eq!(proof.rows.len(), 1);
+    assert_eq!((proof.rows[0].original_index, proof.rows[0].current_index), (2, 2));
+    assert_eq!(prior["message"][2]["chatId"], proof.rows[0].assigned_id);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
     assert_eq!(reopened.generation_status(&owner.ticket).unwrap(), settled);
@@ -7232,8 +7505,8 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
 }
 
 #[test]
-fn normalization_keeps_its_receipt_after_the_memory_effect_at_checkpoint_zero() {
-    let (_directory, mut store, ticket) = normalization_reserved(json!({}));
+fn normalization_projection_maps_after_the_memory_effect_at_checkpoint_zero() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({}));
     let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("not started") };
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
@@ -7241,11 +7514,14 @@ fn normalization_keeps_its_receipt_after_the_memory_effect_at_checkpoint_zero() 
     let lifecycle = uuid::Uuid::new_v4().to_string();
     store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
     store.generation_send_variables(&owner, &lifecycle, &PreparedVariablePlan::default()).unwrap();
-    let (receipt, rows) = (verified_receipt(&mut store, &ticket), stored_rows(&store));
+    let normalized = projection_lease(&mut store);
+    let before = mapped(projected(&store, &ticket, &witness, &original, &normalized));
     let status = store.generation_send_memory(&owner, &lifecycle, Some(Some(&json!("Synthetic memory marker.")))).unwrap();
-    assert_eq!(status.committed_revision, Some(store.revision().unwrap()));
-    assert_eq!(verified_receipt(&mut store, &ticket), receipt);
-    assert_eq!(stored_rows(&store), rows);
+    let current = projection_lease(&mut store);
+    let after = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert_eq!(status.committed_revision, Some(current.revision));
+    assert_eq!((after.receipt_revision, after.projected_revision), (before.receipt_revision, current.revision));
+    assert_eq!(after.rows, before.rows);
 }
 
 fn switch_binding(store: &mut PersistentStore) {

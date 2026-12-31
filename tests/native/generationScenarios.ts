@@ -1,11 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import ollama from '../fixtures/native-generation/ollama-text.json'
 import {
-    nativeGenerationActive, nativeGenerationCancel, nativeGenerationExecute,
+    nativeGenerationActive, nativeGenerationCancel, nativeGenerationCaptureWitness, nativeGenerationExecute,
     nativeGenerationFailureMessage, nativeGenerationHostExchange, nativeGenerationHostInit, nativeGenerationProof, nativeGenerationReserveOllama,
     nativeGenerationStatus, nativeGenerationStream, type NativeGenerationStatus, type NativeGenerationTicket,
 } from '../../src/ts/storage/nativeGeneration'
-import type { SqlitePersistentDataStore } from '../../src/ts/storage/sqlitePersistentDataStore'
 
 interface Phase { runId: string; phase: string; accountOrigin?: string }
 interface FixtureState { requestCount: number; heldCount: number; abortedCount: number }
@@ -66,6 +65,7 @@ async function seed(origin: string): Promise<void> {
 }
 
 const revision = () => invoke<number>('pds_read_revision')
+const lease = async (at: number) => ({ token: (await invoke<{ lease: string }>('pds_acquire_revision', { revision: at })).lease, revision: at })
 const messages = async () =>
     (await invoke<{ value: { message: { data: string; chatId?: string }[] } }>('pds_read_conversation', { characterId, conversationId, lease: null })).value.message
 
@@ -91,27 +91,23 @@ function settled(ticket: NativeGenerationTicket, done: (status: NativeGeneration
 }
 const issued = (ticket: NativeGenerationTicket) => settled(ticket, status => status.dispatch === 'issued' || terminal(status))
 
-async function proofAtIssued(fixture: ReturnType<typeof fixtureControl>, { heldRevisions }: SqlitePersistentDataStore): Promise<void> {
+async function proofAtIssued(fixture: ReturnType<typeof fixtureControl>): Promise<void> {
     await fixture.hold()
+    const original = await lease(await revision())
     const ticket = await reserve()
-    const stored = await messages()
-    check(stored.length === 3 && !stored[2].chatId, 'the question has no ID before the send')
+    const witness = await nativeGenerationCaptureWitness(ticket, original, [2])
+    check(witness.rows.length === 1 && witness.rows[0].idState === 'missing', 'witness of the row without an ID')
     await nativeGenerationExecute(ticket)
     await fixture.until(state => state.heldCount === 1, 'held provider request')
     check((await issued(ticket)).phase === 'running', 'running at issue')
-    const query = { characterId, conversationId, anchorMessageId: stored[1].chatId, anchorOccurrence: 'first', before: 0, after: 1 } as const
-    const proof = await nativeGenerationProof(ticket, heldRevisions.request([{ read: 'conversationWindow', query }]))
+    const current = await lease(await revision())
+    const proof = await nativeGenerationProof(ticket, { witness, original, current })
     const assigned = (await messages())[2].chatId
     check(proof.at === 'issued' && proof.outputMessageId === null && proof.receipts.output === null, 'issued proof has no output')
     check(JSON.stringify(proof.affectedUnitKeys) === JSON.stringify([...effectKeys, messagesKey]), 'issued proof names the exact pre-dispatch units')
     check(proof.receipts.effects.length > 0, 'issued proof carries verified effects')
-    check(proof.receipts.normalization !== null, 'issued proof carries the normalization')
-    const { takeover } = proof
-    check(takeover?.revision === proof.revision && takeover.reads[0].value !== undefined, 'issued proof answers the read of its takeover')
-    const taken = heldRevisions.open(takeover)
-    const rows = (await taken.readConversationWindow(query))?.value.messages
-    await taken.release()
-    check(typeof assigned === 'string' && rows?.length === 2 && rows[1].chatId === assigned, 'the page takes over the assigned ID')
+    check(proof.receipts.normalization !== null && !proof.mappingUnavailable, 'issued proof carries the normalization')
+    check(typeof assigned === 'string' && JSON.stringify(proof.idDeltas?.map(delta => (delta as { assignedId: string }).assignedId)) === JSON.stringify([assigned]), 'assigned ID delta')
     await fixture.release()
     const status = await settled(ticket)
     const final = await nativeGenerationProof(ticket)
@@ -227,18 +223,18 @@ async function afterLoss(fixture: ReturnType<typeof fixtureControl>, cases: stri
 }
 
 /** Returns true when the document hands the phase to a later document instead of finishing it. */
-export async function runGenerationPhase(phase: Phase, store: SqlitePersistentDataStore, cases: string[]): Promise<boolean> {
+export async function runGenerationPhase(phase: Phase, openedRevision: number | undefined, cases: string[]): Promise<boolean> {
     check(phase.accountOrigin, 'fixture origin')
     const fixture = fixtureControl(phase.accountOrigin)
     await nativeGenerationHostInit(navigator.userAgent)
-    if (phase.phase !== 'generation' && store.lastOpenResult?.revision !== 0) {
+    if (phase.phase !== 'generation' && openedRevision !== 0) {
         await afterLoss(fixture, cases)
         return false
     }
     await fixture.reset()
     await seed(phase.accountOrigin)
     if (phase.phase === 'generation') {
-        await proofAtIssued(fixture, store)
+        await proofAtIssued(fixture)
         cases.push('proof-at-issued')
         await successOnce(fixture)
         cases.push('success-once')
