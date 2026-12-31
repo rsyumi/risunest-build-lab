@@ -62,6 +62,15 @@ add('script-preset-first', {
     reply: { content: 'Hello there.' },
 })
 add('script-cbs-replacement', { character: { customscript: [script('NAME', '{{char}}', 'editoutput', 'g')] }, reply: { content: 'I am NAME.' } })
+// CBS that a result holds is read again, up to five times, before the next rule.
+const nested = { conversation: { scriptstate: { $mood: 'calm', $inner: '{{getvar::mood}}', $outer: '{{getvar::inner}}', $loop: 'x{{getvar::loop}}' } } }
+add('script-cbs-again', { ...nested, character: { customscript: [script('NAME', '{{getvar::outer}}', 'editoutput', 'g'), script('calm', 'quiet', 'editoutput', 'g')] },
+    reply: { content: '{{getvar::outer}}, I am NAME.' } })
+add('script-cbs-again-limit', { ...nested, character: { customscript: [script('absent', 'A'), script('NAME', 'NAME')] }, reply: { content: '{{getvar::loop}} NAME.' } })
+add('script-cbs-again-changed', { ...nested, character: { customscript: [script('NAME', 'name')] }, reply: { content: '{{getvar::loop}} NAME.' } })
+add('script-cbs-again-move', { ...nested, character: { customscript: [script('NAME', '@@move_top {{getvar::outer}}')] }, reply: { content: 'I am NAME.' } })
+add('stream-cbs-again', { ...nested, character: { customscript: [script('NAME', '{{getvar::outer}}', 'editoutput', 'g'), script('calm', 'quiet', 'editoutput', 'g')] },
+    reply: { stream: ['I am NA', 'ME, ', '{{getvar::loop}}.'] } })
 add('script-emo', {
     character: { emotionImages: emotions, customscript: [script('smile', '@@emo Happy')] },
     reply: { content: 'I smile.' },

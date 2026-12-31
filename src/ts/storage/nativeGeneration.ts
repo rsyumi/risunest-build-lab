@@ -11,7 +11,6 @@ import type { NAICharacterPrompt } from '../process/naiCharacterPrompts'
 import type { LLMModel } from '../model/types'
 import type { MessageGenerationInfo, PromptTokenBreakdown } from './database.svelte'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
-import type { PluginGeneration } from '../network/generationRequests'
 import {
     NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
     type StalledNativeSend,
@@ -144,10 +143,7 @@ export interface NativePluginParticipation {
 export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'mcp'; entry: string; action: 'initialize' | 'list'; finishOnStop?: true }
     | { kind: 'mcp'; entry: string; action: 'call'; name: string; arguments: unknown }
-    | { kind: 'provider'; name: string; collectStream?: boolean
-        /** The generation ID of the reply that the provider answers. */
-        generationId?: string
-        argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
+    | { kind: 'provider'; name: string; collectStream?: boolean; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
     | { kind: 'igpPrimary'; messageId: string; outputHash: string }
     | { kind: 'replacerBeforeRequest'; mainRequest?: true; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
@@ -265,9 +261,7 @@ export interface NativeGenerationStatus {
         outputTokens: number
         maxContext: number
         tokenBreakdown?: PromptTokenBreakdown
-        pluginProvider?: PluginGeneration
         stage1: number
-        stage2?: number
         returnedFailure: boolean
     }
     diagnosticsAvailable: boolean
@@ -558,12 +552,6 @@ export async function nativeGenerationExecute(
         // The owner may outlive preparation. Detach the route even if its execute reply was lost.
         if (hypaProgress) hypaProgress.onmessage = () => {}
     }
-}
-
-/** The requests that native still remembers for the reply with this generation ID, the oldest first. */
-export async function nativeGenerationRequests(generationId: string): Promise<{ body: string; truncated: boolean; url: string; response: string }[]> {
-    requireTauri()
-    return invoke('native_generation_requests', { generationId })
 }
 
 /** Consumes the ticket's pending view once. A null history releases it without a request. */

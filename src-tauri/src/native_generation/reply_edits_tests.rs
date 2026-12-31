@@ -555,6 +555,11 @@ async fn an_output_trigger_moves_messages_around_a_continued_reply() {
 }
 
 #[tokio::test]
+async fn the_rules_of_a_send_read_nested_macros_and_unset_toggles() {
+    for id in ["rules-read-again", "rules-read-again-stream"] { replay(id).await; }
+}
+
+#[tokio::test]
 async fn an_output_trigger_can_remove_the_reply_it_follows() {
     for id in ["cut-reply", "cut-everything", "append-twice-cut-reply", "continue-cut-reply", "stream-cut-reply",
         "lua-remove-reply", "lua-full-chat-drops-reply"] {

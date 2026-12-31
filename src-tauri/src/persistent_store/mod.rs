@@ -1278,7 +1278,6 @@ pub(crate) struct PersistentStore {
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
     asset_lists: Arc<crate::asset_lists::KnownLists>,
     send_assets: Arc<crate::asset_lists::SendAssetCache>,
-    request_history: crate::native_generation::request_history::RequestHistory,
     // The bound `waiting_for_admission` applies, and the one in force while it runs.
     admission_wait: lww::AdmissionWait,
     waiting_admission: Option<lww::AdmissionWait>,
@@ -2142,7 +2141,6 @@ impl PersistentStore {
             checked_representative_images: Arc::default(),
             asset_lists: Arc::default(),
             send_assets: Arc::default(),
-            request_history: Default::default(),
             admission_wait: lww::AdmissionWait::DEFAULT,
             waiting_admission: None,
         };
@@ -2284,7 +2282,6 @@ impl PersistentStore {
             checked_representative_images: Arc::clone(&self.checked_representative_images),
             asset_lists: Arc::default(),
             send_assets: self.send_assets.clone(),
-            request_history: self.request_history.clone(),
             admission_wait: self.admission_wait,
             waiting_admission: None,
         })
@@ -2318,9 +2315,6 @@ impl PersistentStore {
 
     /// The asset lists that were looked up in this opening of the store.
     pub(crate) fn asset_lists(&self) -> &Arc<crate::asset_lists::KnownLists> { &self.asset_lists }
-
-    /// The requests that the sends of this library made last.
-    pub(crate) fn request_history(&self) -> &crate::native_generation::request_history::RequestHistory { &self.request_history }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         self.read_at(lease, |connection, target| query::read_root(connection, target))

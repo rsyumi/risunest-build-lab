@@ -39,7 +39,7 @@ fn listener_database(file: &Value, case: &Value, messages: &[Value]) -> Value {
     character["chats"] = json!([conversation]);
     let mut root = merge(&base["root"], &case["root"]);
     root["modules"][0]["trigger"] = json!(listeners(&case["moduleLua"]));
-    root["botPresets"] = json!([base["preset"]]);
+    root["botPresets"] = json!([merge(&base["preset"], &case["preset"])]);
     root["characters"] = json!([character]);
     root
 }
@@ -474,12 +474,13 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
         let mut file = listener_cases();
         let modules = file["base"]["root"]["modules"].as_array_mut().unwrap();
         // The case's module listener goes to the first one.
-        modules.push(json!({"id":"module-b", "name":"Beta", "namespace":"beta", "description":"x".repeat(6 << 20)}));
-        modules.push(json!({"id":"module-c", "name":"Gamma", "namespace":"gamma", "trigger":listeners(&json!([listen("return value .. '|gamma'")]))}));
-        let case = json!({"index":1, "text":"Hi.", "root":{"enabledModules":["alpha"]}, "character":{"modules":["module-c"]}, "lua":[],
+        modules.push(json!({"id":"module-b", "name":"Beta", "namespace":"beta", "customModuleToggle":"beta=Beta", "description":"x".repeat(6 << 20)}));
+        modules.push(json!({"id":"module-c", "name":"Gamma", "namespace":"gamma", "customModuleToggle":"gamma=Gamma",
+            "trigger":listeners(&json!([listen("return value .. '|gamma'")]))}));
+        let case = json!({"index":1, "text":"Hi {{getglobalvar::toggle_beta}} {{getglobalvar::toggle_gamma}}.", "root":{"enabledModules":["alpha"]}, "character":{"modules":["module-c"]}, "lua":[],
             "moduleLua":[listen("return value .. '|alpha'")]});
         let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
-        assert_eq!(page.show(1, &case["text"]).value["text"], "Hi.|alpha|gamma");
+        assert_eq!(page.show(1, &case["text"]).value["text"], "Hi null 0.|alpha|gamma");
     });
 }
 
@@ -564,7 +565,9 @@ fn the_macro_and_a_listener_get_the_entries_of_long_lorebooks() {
                 if entry["comment"] == "same" { entry["activationPercent"] = Value::Null; }
                 entry
             };
-            let entries: Vec<_> = global.iter().chain(&local).cloned().chain(module.iter().map(loaded)).map(|entry| entry.to_string()).collect();
+            // The rule's result is read again, so the macro's entries show their own CBS resolved.
+            let entries: Vec<_> = global.iter().chain(&local).cloned().chain(module.iter().map(loaded))
+                .map(|entry| entry.to_string().replace("{{user}}", "Rin")).collect();
             let case = json!({"index":1, "text":"Hi.", "character":{"globalLore":global, "customscript":[rule("^Hi", "{{lorebook}}")]},
                 "conversation":{"localLore":local}, "lua":[]});
             let shown = Page::new(RenderDisplaySessions::default(), &file, &case).show(1, &case["text"]).value;

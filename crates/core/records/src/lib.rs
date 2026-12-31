@@ -11,4 +11,5 @@ pub mod history_window;
 pub mod message;
 pub mod settings;
 pub mod modules;
+pub mod toggles;
 pub mod author_note;

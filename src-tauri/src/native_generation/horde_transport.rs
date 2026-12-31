@@ -52,7 +52,7 @@ async fn execute(request: BuiltRequest, formated: Vec<PromptMessage>, names: (&s
         .map(|(_, value)| value.as_str()).filter(|value| *value != "0000000000");
     let secrets = DiagnosticSecrets::for_credential(key, budget)?;
     let output = DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)?;
-    let (mut status, mut created) = (None, None);
+    let mut status = None;
     let (mut session, mut step) = HordeSession::start(request, budget).map_err(|error| failure(error, None))?;
     loop {
         step = match step {
@@ -60,16 +60,11 @@ async fn execute(request: BuiltRequest, formated: Vec<PromptMessage>, names: (&s
                 let spec = request.spec;
                 #[cfg(test)]
                 let spec = loopback.redirect(spec);
-                let url = spec.url.clone();
                 let opened = http::exchange(spec, limits, context, SOURCE).await?;
                 let code = opened.status;
                 status = Some(code);
-                let request = opened.request.clone();
                 let body = http::read_body_text(opened, limits, context).await?;
                 let bytes = body.as_unicode().expect("network decoder emits Unicode").as_bytes();
-                // The job is one request to the reader, answered by its last status.
-                if request.is_some() { created = request; }
-                else if let Some(created) = &created { created.answered(&url, bytes); }
                 session.replied(HordeReply::Http { status: code, body: bytes }, &reply, budget)
                     .map_err(|error| failure(error, status))?
             }

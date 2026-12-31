@@ -3,13 +3,13 @@ use futures::{SinkExt, StreamExt};
 use risunest_ir::Value;
 use risunest_providers::ooba::legacy::{read_stream_event, StreamEvent, StreamRequest};
 use tokio_tungstenite::{
-    tungstenite::{protocol::WebSocketConfig, Bytes, Error, Message, Utf8Bytes},
+    tungstenite::{protocol::WebSocketConfig, Error, Message},
     Connector, MaybeTlsStream, WebSocketStream,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn open(request: &StreamRequest, limits: TransportLimits, context: &TransportContext) -> Result<(Socket, url::Url), Failure> {
+async fn open(request: &StreamRequest, limits: TransportLimits, context: &TransportContext) -> Result<Socket, Failure> {
     limits.validate()?;
     context.budget.check().map_err(|error| transport::at(Stage::Request, error))?;
     if request.url.len() > limits.max_url_bytes { return Err(Failure::Limit("url-bytes")); }
@@ -32,19 +32,17 @@ async fn open(request: &StreamRequest, limits: TransportLimits, context: &Transp
     let dial = tokio_tungstenite::connect_async_tls_with_config(url.as_str(), Some(config), false, Some(connector));
     tokio::select! { biased;
         _ = context.cancel.cancelled() => Err(Failure::Cancelled),
-        result = dial => result.map(|(socket, _)| (socket, url)).map_err(|_| failed()),
+        result = dial => result.map(|(socket, _)| socket).map_err(|_| failed()),
     }
 }
 
-async fn stream((mut socket, url): (Socket, url::Url), body: String, limits: TransportLimits, context: &TransportContext,
+async fn stream(mut socket: Socket, body: String, limits: TransportLimits, context: &TransportContext,
     delivery: &mut transport::Delivery<'_>) -> Result<(), Failure> {
     let budget = &context.budget;
-    let body = Utf8Bytes::from(body);
-    let listed = context.remember("native-generation-text-template", &url, || Some(Bytes::from(body.clone()).into()));
     let at = |error| transport::at(Stage::StreamJson, error);
     tokio::select! { biased;
         _ = context.cancel.cancelled() => return Err(Failure::Cancelled),
-        sent = socket.send(Message::Text(body)) => sent.map_err(|_| Failure::Network { stage: Stage::Request })?,
+        sent = socket.send(Message::Text(body.into())) => sent.map_err(|_| Failure::Network { stage: Stage::Request })?,
     }
 
     let mut latest = Text::from_str("", budget).map_err(at)?;
@@ -70,10 +68,6 @@ async fn stream((mut socket, url): (Socket, url::Url), body: String, limits: Tra
         };
         let Some(rest) = remaining.checked_sub(message.len() as u64) else { break Err(Failure::Limit("total-decoded-bytes")) };
         remaining = rest;
-        if let Some(listed) = &listed {
-            listed.received(message.as_bytes());
-            listed.received(b"\n");
-        }
         match read_stream_event(message.as_str(), budget) {
             Ok(StreamEvent::Text(delta)) => {
                 let (bytes, units) = transport::joined_size(&latest, latest_bytes, Some(&delta), budget)?;

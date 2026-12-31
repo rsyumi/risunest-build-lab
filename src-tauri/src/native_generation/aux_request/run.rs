@@ -108,7 +108,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     if port.is_none() && plan.needs_plugin_port() {
         return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
     }
-    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors, reply_id: None, listed: None };
+    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors, reply_id: None };
     let mut session = match tool_session(&plan.tools, context.plugin_port.clone(), &transport).await {
         Ok(session) => session,
         // `requestChatData` throws when a client of the modules does not start, before it asks any model. The page words its
@@ -406,13 +406,13 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
         (outcome, false, true)
     } else if let CompatibleProvider::Plugin(config) = provider {
         use plugin_transport::Reply;
-        match Box::pin(plugin_transport::start_request(prompt, config, context.plugin_port.as_deref(), transport, collect_plugin_stream, &mut None)).await {
+        match Box::pin(plugin_transport::start_request(prompt, config, context.plugin_port.as_deref(), transport, collect_plugin_stream)).await {
             Ok(Reply::Stream { .. }) if !collect_plugin_stream => {
                 if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
                 return unread_stream(budget).map(Dispatch::Done);
             }
             Ok(Reply::Stream { mut reply }) => {
-                let first = Box::pin(plugin_transport::first_delta(&mut reply, transport, &mut sink)).await;
+                let first = Box::pin(plugin_transport::first_delta(&mut reply, transport)).await;
                 let outcome = match first {
                     Ok(first) => Box::pin(plugin_transport::generate_streamed(reply, first, context.limits, transport, &mut sink)).await,
                     Err(error) => Delivery::new(transport, &mut sink).settle(Err(error)),

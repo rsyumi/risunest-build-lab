@@ -1,7 +1,6 @@
 //! The Tauri commands of a send.
 
 use super::*;
-use super::super::request_history::ShownRequest;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,14 +51,6 @@ pub(crate) async fn native_generation_emotion(webview: tauri::Webview, ticket: T
     -> Result<super::emotion::Outcome, StoreError> {
     if webview.label() != "main" { return Err(invalid("emotion-access-denied")); }
     logged("native_generation_emotion", Box::pin(emotion(webview.app_handle().clone(), ticket, recent_emotions)).await)
-}
-
-/// What was sent for the reply with this generation ID, for its message view.
-#[tauri::command]
-pub(crate) async fn native_generation_requests(webview: tauri::Webview, generation_id: String)
-    -> Result<Vec<ShownRequest>, StoreError> {
-    if webview.label() != "main" { return Err(invalid("requests-access-denied")); }
-    logged("native_generation_requests", requests(webview.app_handle().clone(), generation_id).await)
 }
 
 #[tauri::command]

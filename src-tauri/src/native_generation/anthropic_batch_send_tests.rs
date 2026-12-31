@@ -145,8 +145,6 @@ async fn a_stopped_batch_records_its_status_read_and_its_cancel_with_the_reply()
         ("POST", "/v1/messages/batches/msgbatch_pending/cancel")]);
     assert!(rows[0].reply_id.is_some());
     assert!(rows.iter().all(|row| row.reply_id == rows[0].reply_id));
-    let shown = harness.store.request_history().requests(rows[0].reply_id.as_ref().unwrap());
-    assert_eq!(shown.iter().map(|request| request.body.as_bytes()).collect::<Vec<_>>(), [&*server.requests()[0].body], "only the batch is listed");
     recorder.shutdown();
 }
 
@@ -231,16 +229,6 @@ async fn replay_send_oracle() {
         let error = execution.diagnostic.as_ref().map(|d| String::from_utf16_lossy(d.message.as_ref().unwrap()));
         assert_eq!(error.as_deref(), expected_error, "{id}");
         assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none(), "{id}: settled checkpoint");
-        if matches!(id, "batch-succeeded" | "batch-poll-http") {
-            let shown = harness.store.request_history().requests(&harness.store.generation_status(&ticket).unwrap().message_id);
-            let requests = server.requests();
-            let last = requests.last().unwrap();
-            assert_eq!(last.path.ends_with("/results"), id == "batch-succeeded", "{id}");
-            assert_eq!(shown.len(), 1, "{id}: one request with its result");
-            assert_eq!(shown[0].body.as_bytes(), requests[0].body, "{id}");
-            assert_eq!(shown[0].url, format!("{}{}", server.origin, last.path), "{id}");
-            assert_eq!(shown[0].response, replies.last().unwrap()["body"].as_str().unwrap(), "{id}");
-        }
         let rows = harness.messages();
         assert_eq!(rows.len() as u64, result["stored"]["messageCount"].as_u64().unwrap(), "{id}");
         let output = &result["stored"]["outputs"][0];

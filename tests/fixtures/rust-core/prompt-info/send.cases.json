@@ -354,6 +354,79 @@
           "toggle_flag": "1"
         }
       }
+    },
+    {
+      "id": "unset-toggles",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag\nmode=Mode=select=Low,High\nname=Name=text\narea=Area=textarea\nempty=Empty=select="
+        }
+      ],
+      "root": {
+        "modules": [
+          {
+            "id": "module-a",
+            "name": "Module A",
+            "customModuleToggle": "a_mode=A mode=select=One,Two\na_flag=A flag"
+          }
+        ],
+        "enabledModules": [
+          "module-a"
+        ]
+      },
+      "character": {
+        "customModuleToggle": "own_mode=Own mode=select=First,Second\nown_flag=Own flag"
+      }
+    },
+    {
+      "id": "conversation-values",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "kept=kept=select=A,B,C\nempty=empty=select=A,B,C\nnulled=nulled=select=A,B,C\nunset=unset=select=A,B,C\nonly=only=select=A,B,C\nflag=Flag"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_kept": "1",
+          "toggle_empty": "1",
+          "toggle_nulled": "1",
+          "toggle_flag": "0"
+        }
+      },
+      "conversation": {
+        "GLGlobalVariables": {
+          "toggle_kept": "2",
+          "toggle_empty": "",
+          "toggle_nulled": "null",
+          "toggle_unset": "null",
+          "toggle_only": "2",
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "text-values",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "name=Name=text=Alpha,Beta\narea=Area=textarea\nblank=Blank=text\nempty=Empty=textarea\nnulled=Nulled=text\nzero=Zero=text"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_name": " Typed name ",
+          "toggle_area": "First line\nSecond {{char}} line",
+          "toggle_blank": "  ",
+          "toggle_empty": "",
+          "toggle_nulled": "null",
+          "toggle_zero": "0"
+        }
+      }
     }
   ]
 }

@@ -15,6 +15,7 @@ use risunest_records::modules::{ModuleSources, SelectedModules, select_conversat
 use risunest_records::persona;
 use risunest_records::root::{copy, is_text};
 use risunest_records::settings::Settings;
+use risunest_records::toggles::{definitions, zero_defaults, ToggleKind};
 
 /// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
 pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>,
@@ -139,37 +140,42 @@ pub(crate) fn uses_memory(db: &Settings<'_>, character: Character<'_>, budget: &
 }
 
 /// `promptInfo`, which `sendChat` builds before it prepares the request when `promptInfoInsideChat` is on: the name of
-/// the preset the send uses, and the toggles of its template and of the selected modules with the values set for them.
-/// `None` when the setting is off, where TS keeps `{}`.
-pub(crate) fn prompt_info(db: &Settings<'_>, preset: Option<&Value>, conversation: Conversation<'_>, modules: &SelectedModules,
-    budget: &Budget) -> Result<Option<Value>, StageError> {
+/// the preset the send uses, and the toggles of its template, of the selected modules and of the character with the
+/// values the prompt reads. `None` when the setting is off, where TS keeps `{}`.
+pub(crate) fn prompt_info(db: &Settings<'_>, preset: Option<&Value>, character: Character<'_>, conversation: Conversation<'_>,
+    modules: &SelectedModules, budget: &Budget) -> Result<Option<Value>, StageError> {
     if !db.truthy("promptInfoInsideChat", budget)? { return Ok(None); }
     // `(botPresets.find(...) ?? botPresets[botPresetsId])?.name ?? ''`
     let name = match preset.map(|preset| preset.get(b"name", budget)).transpose()?.flatten() {
         Some(name) if !matches!(name, Value::Undefined | Value::Null) => copy(name, budget)?,
         _ => Value::Text(Text::from_str("", budget)?),
     };
-    // `customPromptTemplateToggle + getModuleToggles()`
-    let mut template = js::units(&db.get("customPromptTemplateToggle", budget)?.unwrap_or(&Value::Undefined).to_text(budget)?, budget)?;
-    for module in modules.records() {
-        budget.work(1)?;
-        let Some(definitions) = module.get(b"customModuleToggle", budget)?.filter(|value| value.truthy()) else { continue };
-        template.push(0x0a);
-        template.extend(js::units(&definitions.to_text(budget)?, budget)?);
-        template.push(0x0a);
-    }
-    let variables = toggle_values(db, conversation, budget)?;
+    let definitions = definitions(db.get("customPromptTemplateToggle", budget)?, modules.records(), character.get("customModuleToggle", budget)?, budget)?;
+    let zero = zero_defaults(&definitions);
+    let own = conversation.get("GLGlobalVariables", budget)?;
+    let shared = toggle_values(db, conversation, budget)?;
     let mut toggles = OwnedVec::new(budget)?;
-    for toggle in parse_toggle_syntax(&template, budget)? {
-        let raw = field(variables, &js::concat(&[&js::s("toggle_"), &toggle.key]), budget)?;
+    for toggle in &definitions {
+        // The chat's own value, then the global one, then the default, as `getGlobalChatVar` reads them.
+        let name = toggle.variable();
+        let raw = match text_field(own, &name, budget)?.filter(|value| !unset(value)) {
+            Some(value) => value,
+            None => match text_field(shared, &name, budget)? {
+                Some(value) => value,
+                None if zero.contains(&name) => Text::from_str("0", budget)?,
+                None => continue,
+            },
+        };
         let value = match toggle.kind {
-            ToggleKind::Select | ToggleKind::Text => option(&toggle.options, raw, budget)?,
-            ToggleKind::Other if matches!(raw, Some(Value::Text(raw)) if raw.equals_ascii(b"1")) => Value::Text(Text::from_str("ON", budget)?),
-            ToggleKind::Other => continue,
+            ToggleKind::Select => match option(&toggle.options, &raw, budget)? { Some(value) => value, None => continue },
+            ToggleKind::Text if unset(&raw) => continue,
+            ToggleKind::Text => raw,
+            _ if raw.equals_ascii(b"1") => Text::from_str("ON", budget)?,
+            _ => continue,
         };
         let mut entry = Value::Object(OwnedVec::new(budget)?);
-        entry.define(Text::from_str("key", budget)?, Value::Text(js::text(&toggle.value, budget)?), budget)?;
-        entry.define(Text::from_str("value", budget)?, value, budget)?;
+        entry.define(Text::from_str("key", budget)?, Value::Text(js::text(&toggle.label, budget)?), budget)?;
+        entry.define(Text::from_str("value", budget)?, Value::Text(value), budget)?;
         toggles.push(entry)?;
     }
     let mut info = Value::Object(OwnedVec::new(budget)?);
@@ -178,35 +184,8 @@ pub(crate) fn prompt_info(db: &Settings<'_>, preset: Option<&Value>, conversatio
     Ok(Some(info))
 }
 
-// The toggles `promptInfo` maps from `type`: `select` and `text` read an option, every other type reads as a switch.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ToggleKind { Select, Text, Other }
-
-#[derive(Debug, PartialEq)]
-struct Toggle { key: js::S, value: js::S, kind: ToggleKind, options: Vec<js::S> }
-
-// `parseToggleSyntax`: a `key=value=type=options` line per toggle, a trailing CR dropped.
-fn parse_toggle_syntax(template: &[u16], budget: &Budget) -> Result<Vec<Toggle>, StageError> {
-    let mut toggles = Vec::new();
-    if template.is_empty() { return Ok(toggles); }
-    budget.work(template.len())?;
-    for line in template.split(|unit| *unit == 0x0a) {
-        let line = line.strip_suffix(&[0x0d]).unwrap_or(line);
-        let mut parts = line.split(|unit| *unit == 0x3d);
-        let key = parts.next().unwrap_or_default();
-        let (value, kind, option) = (parts.next(), parts.next(), parts.next());
-        let is = |part: Option<&[u16]>, name: &str| part.is_some_and(|part| js::equals(part, name));
-        let value_set = value.is_some_and(|value| !value.is_empty());
-        if is(kind, "group") || is(kind, "groupEnd") || is(kind, "divider") || (is(kind, "caption") && value_set) {
-            toggles.push(Toggle { key: key.to_vec(), value: value.unwrap_or_default().to_vec(), kind: ToggleKind::Other, options: Vec::new() });
-        } else if !key.is_empty() && value_set {
-            let kind = if is(kind, "select") { ToggleKind::Select } else if is(kind, "text") { ToggleKind::Text } else { ToggleKind::Other };
-            let options = option.map_or_else(Vec::new, |option| option.split(|unit| *unit == 0x2c).map(<[u16]>::to_vec).collect());
-            toggles.push(Toggle { key: key.to_vec(), value: value.unwrap_or_default().to_vec(), kind, options });
-        }
-    }
-    Ok(toggles)
-}
+// A variable that holds nothing or the text `null`.
+fn unset(value: &Text) -> bool { value.len_units() == 0 || value.equals_ascii(b"null") }
 
 // The object `globalChatVariables` takes its toggles from once `deriveEffectiveToggleVariables` ran for the chat: the
 // chat's own `savedToggleValues` when it keeps them, otherwise `explicitGlobalChatVariables ??= {...globalChatVariables}`.
@@ -221,33 +200,21 @@ fn toggle_values<'a>(db: &'a Settings<'_>, conversation: Conversation<'a>, budge
     }
 }
 
-// An own member of a stored object by its UTF-16 key.
-fn field<'a>(object: Option<&'a Value>, key: &[u16], budget: &Budget) -> Result<Option<&'a Value>, StageError> {
+// The text of a stored object's member by its UTF-16 key.
+fn text_field(object: Option<&Value>, key: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
     for (name, value) in object.map(Value::stored_fields).unwrap_or_default() {
         budget.work(1)?;
-        if name.len_units() == key.len() && name.units().eq(key.iter().copied()) { return Ok(Some(value)); }
+        if name.len_units() == key.len() && name.units().eq(key.iter().copied()) { return Ok(value.stored_text(budget)?); }
     }
     Ok(None)
 }
 
-// `options[raw]` on the array of options: the option at a canonical array index, the length, `Array.prototype` for
-// `__proto__` (which `JSON.stringify` writes as `[]`), and otherwise `undefined` or an inherited method, which
-// `JSON.stringify` leaves out alike.
-fn option(options: &[js::S], raw: Option<&Value>, budget: &Budget) -> Result<Value, StageError> {
-    let key = js::units(&raw.unwrap_or(&Value::Undefined).to_text(budget)?, budget)?;
-    let index = (!key.is_empty() && key.len() <= 10 && key.iter().all(|unit| (0x30..=0x39).contains(unit))
-        && (key[0] != 0x30 || key.len() == 1))
-        .then(|| key.iter().fold(0u64, |index, unit| index * 10 + u64::from(unit - 0x30)))
-        .filter(|index| *index < u64::from(u32::MAX));
-    if let Some(index) = index {
-        return Ok(match usize::try_from(index).ok().and_then(|index| options.get(index)) {
-            Some(option) => Value::Text(js::text(option, budget)?),
-            None => Value::Undefined,
-        });
-    }
-    if js::equals(&key, "length") { return Ok(Value::Number(options.len() as f64)); }
-    if js::equals(&key, "__proto__") { return Ok(Value::Array(OwnedVec::new(budget)?)); }
-    Ok(Value::Undefined)
+// The option at the array index that `raw` spells.
+fn option(options: &[js::S], raw: &Text, budget: &Budget) -> Result<Option<Text>, StageError> {
+    let key = js::units(raw, budget)?;
+    if key.is_empty() || key.len() > 10 || !key.iter().all(|unit| (0x30..=0x39).contains(unit)) || (key[0] == 0x30 && key.len() > 1) { return Ok(None); }
+    let index = key.iter().fold(0u64, |index, unit| index * 10 + u64::from(unit - 0x30));
+    Ok(usize::try_from(index).ok().and_then(|index| options.get(index)).map(|option| js::text(option, budget)).transpose()?)
 }
 
 // `formatPrompt(data)`: `@@role` markers split the text into messages; text before the first marker is dropped.

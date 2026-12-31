@@ -3276,7 +3276,6 @@ fn explicit_new_device_recovery_finishes_after_library_activation_without_exposi
     drop(guard);
     let activation = commit::replace_commit_lww(
         &mut store.connection,
-        &store.request_history,
         &store.repository_root,
         &staging,
         &header,

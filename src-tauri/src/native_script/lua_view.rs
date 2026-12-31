@@ -19,7 +19,7 @@ use risunest_records::history::History;
 use risunest_records::modules::strict_equals;
 use serde_json::{Map, Value as Json};
 use std::mem::size_of;
-use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, sync::Arc, rc::Rc};
+use std::{borrow::Cow, cell::{Cell, RefCell}, collections::{HashMap, HashSet}, sync::Arc, rc::Rc};
 
 /// The stored records a Lua request reads, as the preparation snapshot holds them.
 #[derive(Debug, Default)]
@@ -35,6 +35,8 @@ pub(crate) struct ConversationSnapshot {
     /// The `lorebook` of each selected module.
     pub module_lore: Arc<[Value]>,
     pub lore_rng: LoreRng,
+    /// The `toggle_` variables that read `0` without a stored value.
+    pub zero_toggles: Arc<HashSet<Vec<u16>>>,
     /// The stored texts a model call renders with the conversation when it is made.
     pub model_texts: Vec<Text>,
 }
@@ -245,6 +247,8 @@ pub(super) type PersonaProcessor = Rc<RefCell<Box<dyn ScopedTextProcessor + Send
 /// What the host functions read and write. Each invocation runs between `begin` and `end`.
 pub(super) trait RecordValues {
     fn field(&self, record: &str, field: &str) -> Result<Option<Value>, String>;
+    /// Whether the global variable `key` reads `0` without a stored value.
+    fn zero_toggle(&self, _key: &Text) -> bool { false }
 }
 
 pub(super) trait Conversation {
@@ -1194,6 +1198,9 @@ fn lore_text(value: &Json, budget: &Budget) -> Result<Text, String> {
 }
 
 impl RecordValues for OverlayRecords<'_> {
+    fn zero_toggle(&self, key: &Text) -> bool {
+        !self.snapshot.zero_toggles.is_empty() && self.snapshot.zero_toggles.contains(&key.units().collect::<Vec<_>>())
+    }
     fn field(&self, record: &str, field: &str) -> Result<Option<Value>, String> {
         let (changes, record) = match record {
             "character" => (&self.state.character_fields, &self.snapshot.character),
