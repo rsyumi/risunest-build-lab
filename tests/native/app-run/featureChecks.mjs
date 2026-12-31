@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
 import { atEnd, atRest, closeSettings, exchange, hypa, jump, last, openBeside, openSettings, places, rootField, total, unchanged, wheel, words } from './checks.mjs'
-import { failing, failingModule, kept, logPlugin, looks, loudChats, pictured, pictures, recalling, rulePictures, searching, sounds, tall, token, toolModule, uneven } from './fixture.mjs'
+import { failing, failingModule, framed, kept, logPlugin, looks, loudChats, pictured, pictures, recalling, rulePictures, searching, sounds, tall, token, toolModule, uneven } from './fixture.mjs'
 
 /** The switches in a group of the settings by their names, once the group is on the screen. */
 const switches = (s, group) => until(() => s.app.evaluate(selector => {
@@ -361,6 +361,44 @@ const appearances = [
         assert.deepEqual(await appearance(s), before)
         return { source, ...before }
     }],
+    ['20.4 a chat HTML of its own around a reply whose effects wait for its end', async s => {
+        await s.at('second', 'second-c')
+        await choose(s, framed)
+        const { message: before } = await s.conversation('second', 'second-c')
+        /** Waits until a message on the screen has the text and all of them stand in a frame. None shows the HTML unread meanwhile. */
+        const framedAll = async text => {
+            let unread, shown
+            await until(async () => {
+                shown = await s.app.evaluate(() => __appRun.all('.chattext').map(element => __appRun.text(element.closest('.app-run-frame') ?? element)))
+                unread = shown.filter(line => line.includes('{{'))
+                if (unread.length) return true
+                const bare = shown.filter(line => !line.startsWith('Line of Second: '))
+                if (bare.length) throw new Error(`${bare.length} of ${shown.length} messages without a frame: ${bare[0].slice(0, 80)}`)
+                return shown.some(line => line.includes(text))
+            }, `the messages in their frames with ${text}`)
+            assert.deepEqual(unread, [])
+            return shown.length
+        }
+        const stored = await framedAll(token('C', 29))
+        const from = s.main().length, mark = s.mark(), parts = words('FRAMEDREPLY', 8), whole = parts.join('').trim()
+        s.plans.push({ parts, holdAfter: 5 })
+        await s.submit('Framed one.')
+        const request = await s.request(from)
+        await until(() => request.held, 'the held stream')
+        const written = await framedAll('Line of Second: FRAMEDREPLY')
+        assert.ok(request.held && !request.closed, 'the reply is still written')
+        s.provider.release()
+        await s.idle()
+        await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.trim() === whole, 'the whole reply')
+        await framedAll(`Line of Second: ${whole}`)
+        await jump(s, 'first')
+        const first = await framedAll('Line of Second: Greeting of Second.')
+        await jump(s, 'last')
+        await framedAll(whole)
+        const { counts } = await s.ranOnRoute(mark)
+        await choose(s, looks[1])
+        return { stored, written, first, counts }
+    }],
 ]
 
 /** What a message that starts so shows of its picture and of the formatting around it. */
@@ -638,7 +676,7 @@ export const featureGroups = [
         more: [recalling()] }), checks: tools },
     { id: 'requests', options: () => ({ root: { plugins: [logPlugin], requestInfoInsideChat: true, requestRetrys: 1 } }), checks: requests },
     { id: 'notices', options: () => ({ root: { modules: [failingModule], autoContinueChat: true }, more: [failing(), searching()] }), checks: notices },
-    { id: 'looks', options: () => ({ root: { appearancePresets: looks, appearancePresetId: 0 }, more: [kept()], stored: Object.values(pictures) }), checks: appearances },
+    { id: 'looks', options: () => ({ root: { appearancePresets: [...looks, framed], appearancePresetId: 0, streamingDeferDisplayProcessing: true }, more: [kept()], stored: Object.values(pictures) }), checks: appearances },
     { id: 'rules', options: () => ({ more: [pictured()] }), checks: rules },
     { id: 'reopened', options: () => ({ more: [uneven()], stored: tall }), checks: reopened },
     // Sound reaches the provider only with these flags of the model.

@@ -111,7 +111,7 @@ export function installPhoneSteps() {
             await invoke('pds_replace_commit', { stagingId, expectedRevision: null })
             await invoke('asset_cas_job_release', { sessionId, outcome: 'committed' })
             const uploadMs = Math.round(performance.now() - from)
-            await invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(['provider-manager', 'yumi-translator']) })
+            await invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(['provider-manager', 'yumi-translator', 'yumi-assistant']) })
             await invoke('boot_attempt_complete')
             return { revision, uploadMs, stored: aliases.reduce((sum, { size }) => sum + size, 0) }
         },

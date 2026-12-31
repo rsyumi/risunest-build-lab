@@ -102,7 +102,7 @@ export async function connectVerifiedIdentity(port, identifier, timeoutMs = 120_
             await call('Network.setBlockedURLs', {
                 urls: [
                     ...REALM_BLOCKED_URL_PATTERNS,
-                    '*update.rsyumi.workers.dev/translator/prompt-presets.json*',
+                    '*update.rsyumi.*/*/prompt-presets.json*',
                 ],
             })
             if (profile) await call('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] })

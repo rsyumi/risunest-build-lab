@@ -651,7 +651,8 @@ pub struct LoreOutput {
     /// Chat-variable writes to apply in order. A text that writes a variable more than once gives its last value alone.
     pub effects: Vec<Effect>,
     /// `matchLog` in the order TS appends it, which the `test_lorebook` command and the developer tools show
-    /// (`src/ts/process/command.ts:242-246`, `src/lib/SideBars/DevTool.svelte:322-344`).
+    /// (`src/ts/process/command.ts:242-246`, `src/lib/SideBars/DevTool.svelte:322-344`). Empty for a caller that asked for
+    /// none, as a send does.
     pub match_log: Vec<LoreMatch>,
 }
 

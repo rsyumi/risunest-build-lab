@@ -298,10 +298,10 @@ export class App {
 
     askToClose() { spawnSync('taskkill', ['/PID', String(this.child.pid)], { windowsHide: true }) }
 
-    /** Presses Save in the dialog that asks for a file. */
-    async saveDialog() {
+    /** Presses Save in the dialog that asks for a file, or cancels it. */
+    async saveDialog({ cancel = false } = {}) {
         const pressed = spawn('pwsh', ['-NoProfile', '-File', fileURLToPath(new URL('./saveDialog.ps1', import.meta.url)),
-            '-ProcessId', String(this.child.pid)], { stdio: 'ignore', windowsHide: true })
+            '-ProcessId', String(this.child.pid), ...(cancel ? ['-Cancel'] : [])], { stdio: 'ignore', windowsHide: true })
         const [code] = await once(pressed, 'exit')
         assert.equal(code, 0, 'no save dialog opened')
     }

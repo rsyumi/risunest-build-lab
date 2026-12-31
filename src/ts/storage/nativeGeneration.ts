@@ -286,6 +286,8 @@ export interface NativeGenerationStatus {
     emotionPending?: true
     imageView?: true
     emotionLocalEmbedding?: true
+    /** The view asks this page for a part of it, so the page has to serve it. */
+    emotionPageCalls?: true
     /** The `alertError` texts of the Send's tool rounds and of its failed start and named triggers, in order. */
     toolAlerts?: string[]
     /** What scripts asked to draw again: how often, and each message index once, the latest last. `null` is every message. */

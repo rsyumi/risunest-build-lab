@@ -17,7 +17,8 @@ pub struct LoreMessage {
     pub user: bool,
     /// The message data normalized as stored text.
     pub data: Text,
-    /// The speaker in a non-user message's prompt: `name ?? <saying character>.name ?? character name`.
+    /// The speaker in a non-user message's prompt: `name ?? <saying character>.name ?? character name`. Only a match
+    /// log reads it.
     pub name: Text,
 }
 
@@ -48,7 +49,7 @@ impl LoreMessage {
 
 /// A message prepared once for every key, entry, depth and pass that scans it.
 pub(crate) struct BaseRow {
-    /// `None` when the message is one of the loaded ones.
+    /// `None` when the message is one of the loaded ones, or when neither a regex key nor a match log reads it.
     pub message: Option<LoreMessage>,
     pub normalized: Normalized,
 }

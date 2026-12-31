@@ -113,6 +113,52 @@ const claudeText = (value: string) =>
   `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: value } })}\n\n`;
 const overloaded = `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })}\n\n`;
 
+const claudeThinking = (delta: object) =>
+  `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta })}\n\n`;
+
+it.each([
+  ["a blank line", (reply: string) => reply],
+  ["its last data line", (reply: string) => reply.slice(0, -1)],
+])("reads a Claude reply that ends with %s the same wherever the network cuts it", async (_name, end) => {
+  const reply = end([
+    claudeThinking({ type: "thinking_delta", thinking: "가 plan" }),
+    claudeThinking({ type: "redacted_thinking", data: "synthetic" }),
+    claudeText("Low 나"),
+    claudeText(" tide"),
+    claudeThinking({ type: "redacted_thinking", data: "synthetic" }),
+    `event: error\ndata: ${JSON.stringify({ type: "error", error: { message: "synthetic refusal" } })}\n\n`,
+    claudeText("High tide"),
+    claudeThinking({ type: "thinking_delta", thinking: "last" }),
+  ].join(""));
+  const bytes = new TextEncoder().encode(reply);
+  const texts = new Set<string>();
+  for (let cut = 1; cut < bytes.length; cut++) {
+    vi.mocked(fetchNative).mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, cut));
+        controller.enqueue(bytes.slice(cut));
+        controller.close();
+      },
+    })));
+    texts.add(await streamedText(await requestClaude(request(LLMFormat.Anthropic) as any)));
+  }
+
+  expect([...texts]).toEqual([
+    "<Thoughts>\n가 plan\n{{redacted_thinking}}\n</Thoughts>\n\nLow 나 tide"
+    + "<Thoughts>\n\n{{redacted_thinking}}\nError:synthetic refusal</Thoughts>\n\nHigh tide"
+    + "<Thoughts>\nlast</Thoughts>\n\n",
+  ]);
+});
+
+it("reads the reply after an overload from its first character", async () => {
+  const refused = new TextEncoder().encode(overloaded + "가");
+  vi.mocked(fetchNative)
+    .mockResolvedValueOnce(new Response(refused.slice(0, -1)))
+    .mockResolvedValueOnce(new Response(claudeText("High ").split("\n").slice(1).join("\n") + claudeText("water")));
+
+  expect(await streamedText(await requestClaude(request(LLMFormat.Anthropic) as any))).toBe("High water");
+});
+
 it("ends a Claude reply with the error when the connection drops", async () => {
   let pulls = 0;
   vi.mocked(fetchNative).mockResolvedValue(new Response(new ReadableStream<Uint8Array>({

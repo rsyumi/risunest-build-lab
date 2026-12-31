@@ -172,7 +172,7 @@ async function main() {
         page = await connect(port)
         await page.send('Network.enable')
         await page.send('Network.setBlockedURLs', {
-            urls: [...REALM_BLOCKED_URL_PATTERNS, '*update.rsyumi.workers.dev/translator/prompt-presets.json*'],
+            urls: [...REALM_BLOCKED_URL_PATTERNS, '*update.rsyumi.*/*/prompt-presets.json*'],
         })
         const embedded = await until(() => page.evaluate('globalThis.__risunestOllamaUi?.build'), Boolean, 'agent startup gate')
         assert.deepEqual(embedded, build, 'Embedded witness build identity')

@@ -2,7 +2,7 @@ use super::rng::SharedRng;
 use super::scripts::SharedText;
 use super::triggers::LimitedPattern;
 use risunest_ir::stage::{Effect, HostReply, LoreOutput, LoreSelector, Pattern, PatternEngine, PatternMatch, StageError, Step, TokenCounter};
-use risunest_ir::{Budget, OwnedVec, Text, Value};
+use risunest_ir::{Budget, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::{modules::{module_lorebooks, SelectedModules}, preset::Preset, root::{copy, Root}, settings::Settings};
@@ -58,10 +58,6 @@ pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &B
         let value = settings.get(name, budget)?.map(|value| copy(value, budget)).transpose()?.unwrap_or(Value::Undefined);
         root.define(Text::from_str(name, budget)?, value, budget)?;
     }
-    // Only the discarded match log uses speaker names. Lore keys match message data.
-    let mut characters = OwnedVec::new(budget)?;
-    characters.push(copy(&input.character, budget)?)?;
-    root.define(Text::from_str("characters", budget)?, Value::Array(characters), budget)?;
     let mut lore = LoreInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
     lore.history_start = input.history_start.unwrap_or_default();
     Ok(CapturedLore { input: Some(lore) })
