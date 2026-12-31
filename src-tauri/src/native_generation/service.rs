@@ -411,15 +411,13 @@ pub(crate) fn hypa_v3_boundary_sources(snapshot: &PreparationSnapshot) -> Result
     let chat = &snapshot.history.conversation;
     let (_, bound) = super::inputs::selected_persona(&db, chat);
     let settings = ["mainPrompt", "additionalPrompt", "globalNote", "jailbreak", "promptTemplate", "messageNameTemplate",
-        "promptSettings", "personaPrompt", "globalChatVariables", "customPromptTemplateToggle", "authorNotePresets", "promptPreprocess", "descriptionPrefix",
+        "promptSettings", "personaPrompt", "globalChatVariables", "authorNotePresets", "promptPreprocess", "descriptionPrefix",
         "bias", "igpPrompt", "aiModel", "hypaV3PresetId", "hypaV3Presets", "hypaV3Settings", "supaMemoryPrompt"]
         .map(|name| &db[name]);
     let character = ["systemPrompt", "desc", "personality", "scenario", "replaceGlobalNote", "exampleMessage",
-        "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias", "customModuleToggle"].map(|name| &snapshot.history.character[name]);
-    let modules = super::inputs::conversation_modules(snapshot).map_err(super::inputs::budget_error)?;
-    let toggles: Vec<_> = modules.into_iter().map(|module| &module["customModuleToggle"]).filter(|toggles| super::inputs::truth(toggles)).collect();
+        "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias"].map(|name| &snapshot.history.character[name]);
     let provider = super::cbs::PluginProvider::current_name(&snapshot.preset);
-    let sources = (settings, provider, character, toggles, chat, bound.map(|persona| &persona["personaPrompt"]));
+    let sources = (settings, provider, character, chat, bound.map(|persona| &persona["personaPrompt"]));
     let bytes = serde_json::to_vec(&sources).map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
     Ok(risunest_sync_wire::hash(&bytes))
 }

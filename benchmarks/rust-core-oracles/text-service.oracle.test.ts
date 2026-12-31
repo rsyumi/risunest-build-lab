@@ -48,7 +48,7 @@ import type { PersistentRoot } from '../../src/ts/storage/persistentDataStore'
 import { createLocalDeviceMarkers } from '../../src/ts/storage/deviceMarkers'
 import { loadDeviceSettings } from '../../src/ts/storage/deviceSettings'
 import { characterFormatUpdate } from '../../src/ts/characters'
-import { CharEmotion, DBState, selectedCharID, selIdState } from '../../src/ts/stores.svelte'
+import { CharEmotion, DBState, selectedCharID } from '../../src/ts/stores.svelte'
 import { highlight, renderMath } from '../../src/ts/parser/nativeDisplayRender'
 import * as client from '../../src/ts/text/textService'
 import * as web from '../../src/ts/text/webEngine'
@@ -74,7 +74,7 @@ const file = JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base; de
 const tsSources = [
     'src/ts/text/textService.ts', 'src/ts/text/webEngine.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts',
     'src/ts/cbs.ts', 'src/ts/process/scripts.ts', 'src/ts/process/lorebook.svelte.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts',
-    'src/ts/storage/databasePreparation.ts', 'src/ts/parser/cbsSyntax.ts', 'src/ts/toggleDefinitions.ts',
+    'src/ts/storage/databasePreparation.ts',
 ]
 
 /** The records a case stores, once loaded. */
@@ -91,8 +91,6 @@ async function load(entry: Partial<TextCase>) {
     deriveEffectivePersonaMirrors(database)
     setDatabaseLite(database)
     selectedCharID.set(entry.selected === false ? -1 : 0)
-    // The subscription that sets it is one of the suspended effects.
-    selIdState.selId = get(selectedCharID)
 }
 
 // The clock, the zone and the locale of `Date`, `Math.random()` and the window. A draw past the case's fails it.

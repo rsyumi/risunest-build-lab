@@ -264,7 +264,6 @@ it('records processScriptFull results for synthetic regex scripts and host tapes
         tsSources: [
             'src/ts/process/scripts.ts', 'src/ts/process/triggers.ts', 'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/regexOperations.ts',
             'src/ts/process/regexExecutor.ts', 'src/ts/process/historyWindowIndex.ts', 'src/ts/util/byteBudgetLru.ts',
-            'src/ts/parser/cbsSyntax.ts',
         ],
     })
 }, 600_000)

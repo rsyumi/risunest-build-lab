@@ -219,10 +219,8 @@ fn live_scripts_see_the_latest_variables_and_resolve_an_asset_added_by_a_plugin(
 fn a_prepared_row_uses_stored_assets_and_current_variables_through_the_style_batch() {
     on_stack(|| {
         let sessions = RenderDisplaySessions::default();
-        // Each of the five passes over the text takes one wrapper off, so the style element reads its own CBS.
-        let text = format!("{}<style>{}{}{}</style>",
-            "{{raw::baner}} {{raw::alpha-asset}} {{chat_index}} {{getvar::mood}} {{previouscharchat}} ",
-            "{{#pure}}".repeat(5), ".x{color:{{getvar::color}}}", "{{/pure}}".repeat(5));
+        let text = concat!("{{raw::baner}} {{raw::alpha-asset}} {{chat_index}} {{getvar::mood}} {{previouscharchat}} ",
+            "<style>{{#pure}}.x{color:{{getvar::color}}}{{/pure}}</style>");
         let file = cases();
         let case = json!({"index":3, "text":text, "root":{"legacyMediaFindings":true, "assetMaxDifference":0}, "messageTime":{
             "timestamp":file["base"]["messages"][3]["time"], "time":"15:54", "date":"15.01.2026",
@@ -434,14 +432,6 @@ fn calculator_global_reads_invalidate_the_render_on_variable_changes() {
         let output = &response["step"]["value"];
         assert_eq!(output["text"], "42", "{response}");
         assert_eq!(output["untracked"], true, "calculator global dependency");
-        sessions.cancel(session);
-        // Toggles without a value, defined by the preset, the character and a module in use.
-        let case = json!({"index":1, "text":"{{getglobalvar::toggle_a}}{{getglobalvar::toggle_b}}{{getglobalvar::toggle_c}}{{getglobalvar::toggle_d}}",
-            "root":{"enabledModules":["on"], "modules":[{"id":"on","name":"On","customModuleToggle":"c=C"}, {"id":"off","name":"Off","customModuleToggle":"d=D"}]},
-            "preset":{"customPromptTemplateToggle":"a=A"}, "character":{"customModuleToggle":"b=B"}});
-        let (_dir, mut store, _) = stored(&database(&cases(), &case));
-        let (session, response) = begin_stored_pass(&sessions, &case, json!({"prepared":[1]}), false, &mut store);
-        assert_eq!((&response["step"]["value"]["text"], &response["step"]["value"]["untracked"]), (&json!("000null"), &json!(true)), "{response}");
         sessions.cancel(session);
     });
 }

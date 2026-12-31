@@ -17,6 +17,7 @@ use super::export::ExportedRisuSave;
 #[cfg(feature = "native-kei-upload-pilot")]
 use super::kei::KeiUploadResult;
 use super::content_change_index::{ContentChangeWindow, ContentKey};
+use super::later_checkpoint::Pace;
 use super::lww::{AdmissionWait, IntentAdmissionGuard};
 use super::receive_batches as receive;
 use super::{
@@ -55,6 +56,8 @@ pub(crate) struct PersistentStoreState {
     retired_purge_started: AtomicBool,
     // How long a renderer command waits for another connection's commit to release device admission.
     admission_wait: AdmissionWait,
+    // How later checkpoints follow the releases of the store. Without it each release runs its own.
+    checkpoint_pace: Option<Pace>,
     renderer_documents: Mutex<RendererDocuments>,
     // Set by the first store open of the process, before any native generation of the process can run.
     opened_in_process: &'static AtomicBool,
@@ -146,6 +149,14 @@ impl Default for RendererGate {
 }
 
 impl RendererGate {
+    /// Admits work of the store itself, unless maintenance or a page reset holds the gate.
+    fn admit_without_waiting(self: &Arc<Self>) -> Option<RendererOperationGuard> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.maintenance_active { return None; }
+        state.operations += 1;
+        Some(RendererOperationGuard { gate: Arc::clone(self) })
+    }
+
     /// Waits, without occupying an async worker, until a page reset ends or `deadline` passes.
     fn wait_out_reset<'a>(
         &'a self,
@@ -773,6 +784,7 @@ impl Default for PersistentStoreState {
             upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
             admission_wait: AdmissionWait::DEFAULT,
+            checkpoint_pace: Pace::PLATFORM,
             renderer_documents: Mutex::new(RendererDocuments::default()),
             opened_in_process: &STORE_OPENED_IN_PROCESS,
         }
@@ -1487,6 +1499,13 @@ fn open_persistent_store(
 
     let first_open = !state.opened_once.load(Ordering::Acquire);
     let mut persistent_store = PersistentStore::open_at_start_or_reopen(app_data_dir, first_open)?;
+    if let Some(pace) = state.checkpoint_pace {
+        let gate = Arc::clone(&state.renderer_gate);
+        persistent_store.run_checkpoints_later(
+            Box::new(move || gate.admit_without_waiting().map(|permit| Box::new(permit) as Box<dyn std::any::Any>)),
+            pace,
+        );
+    }
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
     // The first open of the process lists what ended processes left while it still holds the
@@ -4730,12 +4749,65 @@ mod tests {
         );
     }
 
+    fn open_with_checkpoints_after(root: &Path, pause: std::time::Duration) -> (PersistentStoreState, Arc<super::super::later_checkpoint::LaterCheckpoint>) {
+        let state = PersistentStoreState {
+            checkpoint_pace: Some(Pace { pause, longest: pause, again: pause }),
+            ..PersistentStoreState::default()
+        };
+        open_renderer_persistent_store(&state, root).unwrap();
+        let later = Arc::clone(lock_store(&state.store).unwrap().as_ref().unwrap().active_readers.later_checkpoint.get().unwrap());
+        (state, later)
+    }
+
+    fn release_one(state: &PersistentStoreState) {
+        with_store_mutex_mut(state, |store| {
+            let lease = store.acquire_revision(store.revision()?)?;
+            store.release_revision(&lease.lease)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_later_checkpoint_is_admitted_until_it_ends() {
+        let directory = tempdir().unwrap();
+        let (state, later) = open_with_checkpoints_after(directory.path(), std::time::Duration::ZERO);
+        let (released, after_release) = std::sync::mpsc::channel::<()>();
+        let (told, admitted) = std::sync::mpsc::channel();
+        let gate = Arc::clone(&state.renderer_gate);
+        later.during_next(move || {
+            let _ = after_release.recv();
+            let _ = told.send(gate.state.lock().unwrap().operations);
+        });
+        release_one(&state);
+        drop(released);
+        // Maintenance waits for operations, so it cannot copy or replace a file that is being written.
+        assert_eq!(admitted.recv_timeout(std::time::Duration::from_secs(30)), Ok(1));
+        later.settled();
+        assert_eq!(state.renderer_gate.state.lock().unwrap().operations, 0);
+    }
+
+    #[test]
+    fn without_a_pace_a_release_cuts_the_log_before_it_answers() {
+        let directory = tempdir().unwrap();
+        let state = PersistentStoreState { checkpoint_pace: None, ..PersistentStoreState::default() };
+        open_renderer_persistent_store(&state, directory.path()).unwrap();
+        with_store_mutex(&state, |store| Ok(store.connection.execute("INSERT INTO app_kv VALUES('synthetic','1')", [])?)).unwrap();
+        let log = directory.path().join("persistent/persistent.sqlite-wal");
+        assert!(fs::metadata(&log).unwrap().len() > 0);
+        release_one(&state);
+        assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+    }
+
     #[test]
     fn raw_capture_gate_keeps_the_open_connection_and_source_files_unchanged() {
         let directory = tempdir().unwrap();
-        let state = PersistentStoreState::default();
-        open_renderer_persistent_store(&state, directory.path()).unwrap();
+        let (state, later) = open_with_checkpoints_after(directory.path(), std::time::Duration::from_millis(1));
         let database = directory.path().join("persistent/persistent.sqlite");
+        with_store_mutex(&state, |store| {
+            store.connection.execute("INSERT INTO app_kv VALUES('synthetic','1')", [])?;
+            Ok(())
+        })
+        .unwrap();
         let before = fs::read(&database).unwrap();
         let sidecars_before = ["persistent.sqlite-wal", "persistent.sqlite-shm"]
             .map(|name| directory.path().join("persistent").join(name).exists());
@@ -4743,6 +4815,9 @@ mod tests {
         let capture = state.acquire_raw_capture().unwrap();
         assert!(state.store.lock().unwrap().is_some());
         assert!(state.admit_renderer_operation().is_err());
+        // A release of work that needs no admission, such as an export's reader.
+        assert!(lock_store(&state.store).unwrap().as_ref().unwrap().active_readers.checkpoint_later());
+        later.put_off_again();
         assert_eq!(fs::read(&database).unwrap(), before);
         assert_eq!(
             ["persistent.sqlite-wal", "persistent.sqlite-shm"]
@@ -4753,6 +4828,8 @@ mod tests {
 
         assert!(state.store.lock().unwrap().is_some());
         drop(state.admit_renderer_operation().unwrap());
+        later.settled();
+        assert_ne!(fs::read(&database).unwrap(), before, "the checkpoint kept out did not follow the capture");
     }
 
     #[test]
@@ -5083,6 +5160,7 @@ mod tests {
         // Replacing a page that holds no lease leaves the WAL to the usual checkpoints.
         let wal_path = root.join("persistent/persistent.sqlite-wal");
         with_store_mutex(&app.state(), |store| {
+            store.checkpoint_or_passive(CheckpointMode::Truncate)?;
             store.connection.execute_batch("PRAGMA wal_autocheckpoint = 0; INSERT INTO app_kv VALUES ('wal', '1');").unwrap();
             Ok(())
         })
@@ -5091,6 +5169,11 @@ mod tests {
         assert!(written > 0);
         open("600-next").unwrap();
         assert_eq!(fs::metadata(&wal_path).unwrap().len(), written);
+        with_store_mutex(&app.state(), |store| {
+            assert!(!store.active_readers.later_checkpoint.get().unwrap().is_noted());
+            Ok(())
+        })
+        .unwrap();
     }
 
     fn reset_started(reset: StoreResult<RendererReset>) -> DeviceMaintenanceGuard {
@@ -5923,6 +6006,7 @@ mod tests {
             upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
             admission_wait: AdmissionWait::DEFAULT,
+            checkpoint_pace: Pace::PLATFORM,
             renderer_documents: Mutex::new(RendererDocuments::default()),
             opened_in_process: &STORE_OPENED_IN_PROCESS,
         });

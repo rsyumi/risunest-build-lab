@@ -74,16 +74,6 @@ const cases = [
     { id: 'inlayed', text: 'Look{{inlayed::00000000-0000-4000-8000-00000000abcd}}' },
     { id: 'regex', text: 'my cat and cat', character: { customscript: [script('cat', 'dog')] } },
     { id: 'cbs-flag', text: 'hi {{user}}', character: { customscript: [script('{{user}}', 'someone', { flag: 'g<cbs>' })] } },
-    // CBS that a result holds is read again, up to five times, before the next rule.
-    { id: 'cbs-again', text: 'first {{getvar::outer}} end', character: { customscript: [
-        script('first', '{{getvar::outer}}'), script('calm', 'quiet'), script('absent', 'A'), script('end', '{{getvar::loop}}'), script('quiet', '@@move_top {{getvar::outer}}'),
-    ] }, conversation: { scriptstate: { $mood: 'calm', $inner: '{{getvar::mood}}', $outer: '{{getvar::inner}}', $loop: 'x{{getvar::loop}}' } } },
-    // A switch and a select that nobody set read `0`, a text field reads `null`.
-    { id: 'toggles-unset', text: '{{getglobalvar::toggle_flag}}|{{getglobalvar::toggle_name}}|{{getglobalvar::toggle_m}}|{{getglobalvar::toggle_own}} rule',
-        preset: { customPromptTemplateToggle: 'flag=Flag\nname=Name=text' }, root: { modules: [{ ...module('module-t', []), customModuleToggle: 'm=M=select=A,B' }], enabledModules: ['module-t'] },
-        character: { customModuleToggle: 'own=Own', customscript: [script('rule', '{{#when::toggle::flag}}on{{:else}}off{{/when}}')],
-            triggerscript: [trigger('input', [setvar('seen', '{{getglobalvar::toggle_flag}}{{getglobalvar::toggle_name}}')]),
-                lua(listener("return text .. getGlobalVar(id, 'toggle_m') .. getGlobalVar(id, 'toggle_name')"))] } },
     { id: 'order', text: 'a b c', ...ordered },
     { id: 'order-regex-excluded', text: 'a b c', ...ordered, startupExclusions: ['regex'] },
     { id: 'able-flag-off', text: 'Hello hello', character: { customscript: [script('hello', 'bye', { flag: 'i', ableFlag: false })] } },

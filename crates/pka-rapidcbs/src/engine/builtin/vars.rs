@@ -31,13 +31,10 @@ pub(super) fn getglobalvar<'a>(
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'a>> {
-	let name = args.next();
-	let key = name.unwrap_or(JsStr::from_str("undefined"));
+	let key = args.next_str();
 	if let Some(val) = ctx.get_global_var(key) {
 		return Some(Eval::borrowed(val));
 	}
-	// no args: Risu throws
-	name?;
 	let compat = opt.compat;
 	if compat.leak_proto
 		&& let Some(member) = json::inherited(key)
