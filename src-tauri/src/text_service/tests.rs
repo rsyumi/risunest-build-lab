@@ -135,7 +135,7 @@ fn a_text_without_a_character_reads_settings_only() {
 }
 
 #[test]
-fn texts_that_read_messages_draw_each_value_once() {
+fn history_beyond_the_read_rows_is_loaded_and_repeats_the_same_draws() {
     on_stack(|| {
         let (_directory, _, store) = opened(&database());
         let texts = json!([{"text": "{{random::a::b}}{{lastmessage}}"}, {"text": "{{random::a::b}} {{previoususerchat}}", "index": 1}, {"text": "{{random::a::b}}"}]);
@@ -217,15 +217,15 @@ fn an_evaluation_starts_again_when_the_store_drops_the_revision_under_it() {
     });
 }
 
-/// A text that names one message costs the same however long the conversation is and wherever the message is in it.
+/// A text that names one message costs the same however long the conversation is.
 #[test]
-fn an_evaluation_loads_the_messages_it_names() {
+fn an_evaluation_loads_the_messages_near_the_one_it_names() {
     on_stack(|| {
         let peaks = |messages: usize| -> Vec<usize> {
             let mut data = database();
             data["characters"][0]["globalLore"] = json!([{"key": "message", "secondkey": "", "comment": "", "content": "Lore", "mode": "normal",
                 "insertorder": 1, "alwaysActive": false, "selective": false}]);
-            data["characters"][0]["customscript"] = json!([script("dog", "{{previouscharchat}}{{previouschatlog::30}}"), script("absent", "@@repeat_back end")]);
+            data["characters"][0]["customscript"] = json!([script("dog", "{{previouscharchat}}"), script("absent", "@@repeat_back end")]);
             data["characters"][0]["chats"][0]["message"] = (0..messages).map(|index| json!({
                 "role": if index % 2 == 0 { "user" } else { "char" }, "data": format!("message {index:06} {}", "x".repeat(200)), "chatId": format!("m{index:06}"),
             })).collect();
@@ -237,8 +237,7 @@ fn an_evaluation_loads_the_messages_it_names() {
                 assert!(found.contains(&format!("message {expected:06}")) || found.contains("Lore"), "{found}");
                 budget.peak_bytes()
             };
-            let cbs = request(target(), json!([{"text": "{{previoususerchat}}", "index": last}, {"text": "{{previoususerchat}}", "index": last - 100},
-                {"text": "{{previouschatlog::30}}", "index": last}]));
+            let cbs = request(target(), json!([{"text": "{{previoususerchat}}", "index": last}, {"text": "{{previoususerchat}}", "index": last - 100}]));
             let scripts: TextScriptsRequest = serde_json::from_value(json!({"target": target(), "host": host(), "text": "a dog", "index": last})).unwrap();
             let lore: TextLoreRequest = serde_json::from_value(json!({"target": target(), "host": host()})).unwrap();
             vec![
@@ -248,17 +247,6 @@ fn an_evaluation_loads_the_messages_it_names() {
             ]
         };
         assert_eq!(peaks(300), peaks(600));
-    });
-}
-
-#[test]
-fn texts_read_a_long_conversation_as_often_as_they_name_it() {
-    on_stack(|| {
-        let mut data = database();
-        data["characters"][0]["chats"][0]["message"][0]["extra"] = json!(vec![0; 100_000]);
-        let (_directory, _, store) = opened(&data);
-        let all = json!(vec![json!({"text": "{{arraylength::{{history}}}}"}); 12]);
-        assert_eq!(strings(run(&store, &request(target(), all), vec![])), ["4"; 12]);
     });
 }
 

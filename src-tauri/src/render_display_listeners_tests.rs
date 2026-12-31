@@ -399,7 +399,7 @@ fn a_row_text_is_prepared_over_the_stored_history() {
         };
         let text = "{{setvar::mood::new}}{{previouscharchat}}|{{lastmessage}}";
         assert_eq!(prepare(3, text, false), json!({"text":"Hi.|Good to hear.", "reads":[], "untracked":false,
-            "history":{"count":true, "rows":[[1, 3], [4, 5]]}}));
+            "history":{"count":true, "rows":[[0, 3], [4, 5]]}}));
         assert_eq!(prepare(3, text, true)["text"], "{{setvar::mood::new}}Hi.|Good to hear.");
         assert_eq!(prepare(-1, "{{lastmessage}}", false)["text"], "Good to hear.");
     });
@@ -432,39 +432,6 @@ fn a_row_does_not_read_the_messages_its_scripts_do_not_name() {
         let payload = html.split_once("<risu-style>").unwrap().1.split_once("</risu-style>").unwrap().0;
         let styles = serde_json::to_value(page.sessions.session_styles(shown.session, &[WireText::Text(payload.into())], true)).unwrap();
         assert_eq!(styles["styles"], json!([{"css":r#".chattext .x-risu-box::after{content:"Row 119.";}"#}]));
-    });
-}
-
-#[test]
-fn a_row_reads_a_long_conversation_as_often_as_its_scripts_name_it() {
-    on_stack(|| {
-        let mut messages = listener_cases()["base"]["messages"].clone();
-        messages[0]["extra"] = json!(vec![0; 100_000]);
-        let rules = vec![rule("$", "|{{arraylength::{{history}}}}"); 12];
-        let case = json!({"index":1, "text":"Hi.", "messages":messages, "character":{"customscript":rules}, "lua":[]});
-        let shown = Page::open(&case).show(1, &case["text"]).value;
-        assert_eq!((&shown["text"], shown.get("skipped")), (&json!(format!("Hi.{}", "|6".repeat(12))), None));
-    });
-}
-
-/// One message anywhere in the conversation is read alone, also in a conversation that does not fit in the memory.
-#[test]
-fn a_row_reads_an_old_message_its_scripts_name() {
-    on_stack(|| {
-        let mut messages = messages_past_the_memory_of_a_display();
-        for (index, message) in messages.iter_mut().enumerate() { message["role"] = json!(if index == 1 { "char" } else { "user" }); }
-        let out = "{{previouschatlog::40}}|{{previouschatlog::0}}|{{previouscharchat}}|{{previouschatlog::120}}|{{previouschatlog::-1}}";
-        let case = json!({"index":110, "text":"Hi.", "messages":messages, "character":{"customscript":[rule("$", out)]}, "lua":[]});
-        let show = |page: &mut Page, index: i64| {
-            let shown = page.show(index, &case["text"]).value;
-            (shown["text"].as_str().unwrap().to_owned(), shown.get("skipped").cloned())
-        };
-        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case);
-        assert_eq!(show(&mut page, 110), ("Hi.Row 40.|Row 0.|Row 1.|Out of range|Out of range".into(), None));
-        // The page removed the first two messages, which the store still has, and with them the only one of the character.
-        page.messages.drain(..2);
-        page.ranges = Some(json!([{"start":0, "deleteCount":2, "messages":[]}]));
-        assert_eq!(show(&mut page, 108), ("Hi.Row 42.|Row 2.|Welcome aboard.|Out of range|Out of range".into(), None));
     });
 }
 

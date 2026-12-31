@@ -437,16 +437,10 @@ fn local_time(json: &Json) -> LocalTime {
         date_format: locale_pattern(field(json, "dateFormat")),
     }
 }
-// A step's `history` as the historyAccess the oracle builds from it, or with `reading` its complete rows read one by one.
-fn history_access(json: &Json, reading: bool, budget: &risunest_ir::Budget) -> HistoryAccess {
+// A step's `history` as the historyAccess the oracle builds from it.
+fn history_access(json: &Json, budget: &risunest_ir::Budget) -> HistoryAccess {
     let rows = |json: &Json| list(json).iter().map(|row| value(row, budget)).collect::<Vec<_>>();
-    if reading {
-        let mut messages = OwnedVec::new(budget).unwrap();
-        for row in rows(field(json, "complete").unwrap()) { messages.push(row).unwrap(); }
-        return HistoryAccess::reading(risunest_records::history::stored(Value::Array(messages), 0));
-    }
     HistoryAccess {
-        source: None,
         length: number(field(json, "length").unwrap()) as usize,
         rows: field(json, "rows").map_or_else(Vec::new, |r| list(r).iter().map(|e| (number(&list(e)[0]) as usize, value(&list(e)[1], budget))).collect()),
         complete: field(json, "complete").map(|complete| rows(complete).iter().collect()),
@@ -609,7 +603,7 @@ fn last_writes(calls: &Json) -> Vec<(Units, Option<Units>)> {
 
 // Every host case through the adapter: each step's output and variable writes and the tape values drawn match the
 // oracle, a step with `refusal` declines with that reason, and every step the product threw on carries one or its
-// `native` text. A step over a complete history gives the same when it reads its messages one by one.
+// `native` text.
 #[test]
 fn oracle_host() {
     let file = document(HOST);
@@ -617,14 +611,8 @@ fn oracle_host() {
     let flag = |step: &Json, key: &str| matches!(field(step, key), Some(Json::Bool(true)));
     let (mut cases, mut steps, mut effects, mut errors, mut refusals, mut draws) = (0, 0, 0, 0, 0, 0);
     let mut failures = Vec::new();
-    let readable = |step: &Json| field(step, "edits").is_none() && field(step, "history").is_some_and(|history| field(history, "complete").is_some());
-    let mut read = 0;
-    for (case, reading) in list(field(&file, "cases").unwrap()).iter().flat_map(|case| [(case, false), (case, true)]) {
-        let id = format!("{} reading {reading}", String::from_utf16_lossy(text(field(case, "id").unwrap())));
-        let results = list(field(field(case, "expected").unwrap(), "steps").unwrap());
-        let (case_steps, results): (Vec<_>, Vec<_>) =
-            list(field(case, "steps").unwrap()).iter().zip(results).filter(|(step, _)| !reading || readable(step)).unzip();
-        if case_steps.is_empty() { continue; }
+    for case in list(field(&file, "cases").unwrap()) {
+        let id = String::from_utf16_lossy(text(field(case, "id").unwrap()));
         let (database, user) = host_database(&file, case, &budget);
         let snapshot = Snapshot {
             user,
@@ -637,10 +625,11 @@ fn oracle_host() {
         let clock = number(field(case, "clock").or_else(|| field(&file, "clock")).unwrap());
         let mut processor = Processor::with_clock(snapshot, Tape::new(tape), Arc::new(Fixed(clock)));
         let mut actual = Vec::new();
+        let case_steps = list(field(case, "steps").unwrap());
         for (i, step) in case_steps.iter().enumerate() {
             assert!(field(step, "refusal").is_none() || i + 1 == case_steps.len(), "{id}: a refusal step is not the last");
             processor.set_call(CallArgs {
-                history_access: field(step, "history").map(|h| history_access(h, reading, &budget)),
+                history_access: field(step, "history").map(|h| history_access(h, &budget)),
                 current_time: field(step, "currentTime").filter(|v| !matches!(v, Json::Null)).map(number),
                 trigger_id: optional_text(field(step, "triggerId")),
             });
@@ -710,7 +699,7 @@ fn oracle_host() {
         }
         let expected_case = field(case, "expected").unwrap();
         let mut expected = Vec::new();
-        for (step, result) in case_steps.iter().zip(results) {
+        for (step, result) in case_steps.iter().zip(list(field(expected_case, "steps").unwrap())) {
             if field(result, "error").is_some() {
                 errors += 1;
             }
@@ -728,11 +717,6 @@ fn oracle_host() {
                     },
                 },
             });
-        }
-        if reading {
-            read += expected.len();
-            if actual != expected { failures.push(format!("{id}\n  expected {expected:?}\n  actual   {actual:?}")); }
-            continue;
         }
         let consumed = number(field(expected_case, "consumed").unwrap()) as usize;
         cases += 1;
@@ -752,8 +736,7 @@ fn oracle_host() {
         failures.len()
     );
     assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));
-    assert!(cases > 140 && effects > 20 && errors >= 1 && refusals >= 5 && draws > 10 && read >= 6,
-        "{cases} {effects} {errors} {refusals} {draws} {read}");
+    assert!(cases > 140 && effects > 20 && errors >= 1 && refusals >= 5 && draws > 10, "{cases} {effects} {errors} {refusals} {draws}");
 }
 
 // Every probe of the captured zones: the instant local_to_utc gives a local time is the one V8's Date constructor gave.

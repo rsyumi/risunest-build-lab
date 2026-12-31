@@ -433,14 +433,16 @@ const sends = [
         const done = s.expect()
         await s.press(index, 'button:has(> svg.lucide-bot)')
         await s.dialog('Input Tokens')
-        const table = () => s.app.evaluate(() => __appRun.modals().flatMap(modal => __appRun.all('.grid > *', modal)).map(__appRun.text))
-        const totals = [['Output Tokens', outputTokens], ['Max Context Size', maxContext]]
-        const lines = rows => rows.flatMap(([label, tokens]) => [label, `${tokens} Tokens`])
-        assert.deepEqual(await table(), lines([['Input Tokens', inputTokens], ...totals]))
-        await s.do('click', 'button[aria-expanded="false"]:has(> svg.lucide-chevron-right)')
+        // The engines differ in the spaces between the fields of a line.
+        const lines = rows => rows.map(row => row.replace(/\s/g, '')).filter(Boolean)
+        const table = async () => lines(await s.app.evaluate(() => __appRun.all('.risunest-dialog .tabular-nums > :not(p)').map(__appRun.text)))
+        const count = tokens => tokens.toLocaleString('en-US')
+        const totals = [`Estimated tokens ${count(inputTokens + outputTokens)} / ${count(maxContext)}`, `Input Tokens ${count(inputTokens)} Output Tokens ${count(outputTokens)}`]
+        assert.deepEqual(await table(), lines(totals))
+        await s.do('click', '.risunest-dialog .tabular-nums button[aria-expanded="false"]')
         const parts = [['Prompt', 'prompt'], ['Character Description', 'description'], ['Persona Prompt', 'persona'], ['Chat', 'chat']]
-        assert.deepEqual(await table(), lines([['Input Tokens', inputTokens], ...parts.map(([label, part]) => [label, tokenBreakdown[part]]), ...totals]))
-        await s.choose('✖')
+        assert.deepEqual(await table(), lines([...totals, parts.map(([label, part]) => `${label} ${count(tokenBreakdown[part])} Tokens`).join(' ')]))
+        await s.do('click', '.risunest-dialog button[aria-label="Close"]')
         await s.noDialog()
         await done()
         return { request, inputTokens, outputTokens, maxContext, tokenBreakdown }
@@ -2105,7 +2107,8 @@ const kinds = [
         const { bytes, file } = await exported(s, {
             ended: 'Export completed.', button: 'Close',
             start: async () => {
-                await s.do('click', 'button:has(> svg.lucide-share-2)')
+                await s.do('click', `[data-item="${keptModule.id}"] button[aria-label="${keptModule.name} More"]`)
+                await until(() => s.app.evaluate(() => { __appRun.clickText('Download', document.querySelector('dialog[open]')); return true }), 'the export in the menu of the module')
                 await s.dialog('RisuM (Legacy)', () => s.choose('CharX (Recommended)'))
             },
         })

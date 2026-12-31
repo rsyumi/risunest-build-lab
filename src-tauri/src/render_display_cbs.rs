@@ -122,7 +122,7 @@ impl DisplayPrepared {
             }
             searches.push(HistorySearch { role: units(&search.role), before: search.before, count: search.count, rows: found });
         }
-        Ok(HistoryAccess { length: self.total, rows, searches, ..HistoryAccess::default() })
+        Ok(HistoryAccess { length: self.total, rows, complete: None, searches })
     }
 }
 
@@ -207,7 +207,7 @@ pub(crate) fn read_display_messages(store: &PersistentStore, target: &DisplayTar
 /// A history access over every stored message, a superset of the rows `prepareCbsHistory` prepares.
 pub(crate) fn complete_history(messages: &[Value], budget: &Budget) -> Result<HistoryAccess, StageError> {
     budget.work(messages.len())?;
-    Ok(HistoryAccess { length: messages.len(), complete: Some(messages.iter().collect()), ..HistoryAccess::default() })
+    Ok(HistoryAccess { length: messages.len(), rows: Vec::new(), complete: Some(messages.iter().collect()), searches: Vec::new() })
 }
 
 /// The message a display parse belongs to.
@@ -351,17 +351,24 @@ impl<R: Rng + Send> DisplayCbs<R> {
         Ok(Self { processor, captured_time: capture.then_some(host.current_time), history: None })
     }
 
-    /// Reads the messages of `history` as its parses name them.
-    pub(crate) fn set_history(&mut self, history: History) { self.history = Some(CbsHistory::new(history)); }
+    /// Reads `history` as its parses ask for it, for the display of the message at `row`.
+    pub(crate) fn set_history(&mut self, history: History, row: Option<usize>) { self.history = Some(CbsHistory::new(history, row)); }
 
     pub(crate) fn history(&self) -> Option<&History> { self.history.as_ref().map(|history| &history.rows) }
 
-    // The processor with the conversation as the display changed it so far.
-    fn parser(&mut self) -> &mut Processor<R> {
-        if let Some(access) = self.history.as_mut().and_then(CbsHistory::access) {
-            self.processor.set_call(CallArgs { history_access: Some(access), current_time: self.captured_time, ..CallArgs::default() });
+    // Runs a parse. One that reads a message not loaded yet runs again with more of them: a parse writes nothing.
+    fn parse<T>(&mut self, budget: &Budget, mut run: impl FnMut(&mut Processor<R>) -> Result<T, StageError>) -> Result<T, StageError> {
+        loop {
+            if let Some(history) = &mut self.history {
+                if let Some(access) = history.access(budget)? {
+                    self.processor.set_call(CallArgs { history_access: Some(access), current_time: self.captured_time, ..CallArgs::default() });
+                }
+            }
+            match run(&mut self.processor) {
+                Err(StageError::Unsupported(name)) if name == "history-unprepared" && self.history.as_mut().is_some_and(CbsHistory::widen) => {}
+                result => return result,
+            }
         }
-        &mut self.processor
     }
 
     pub(crate) fn rng(&self) -> &R { self.processor.rng() }
@@ -389,7 +396,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
         };
         let context = TextContext { chat_index, role, conditions: CbsConditions { first_message: Some(row.first_message), chat_role },
             ..options };
-        self.parser().process(text, &context, budget)
+        self.parse(budget, |processor| processor.process(text, &context, budget))
     }
 
     /// Chat.displaya runs before translation and editdisplay. It never applies variable writes.
@@ -427,7 +434,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
 // A display trigger borrows the live processor so its CBS and the following rules see the same host writes and RNG.
 impl<R: Rng + Send> TextProcessor for &mut DisplayCbs<R> {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-        self.parser().process(input, context, budget)
+        self.parse(budget, |processor| processor.process(input, context, budget))
     }
 
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
@@ -449,7 +456,8 @@ impl<R: Rng + Send> Calculator for &mut DisplayCbs<R> {
 
 impl<R: Rng + Send> ScopedTextProcessor for &mut DisplayCbs<R> {
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        self.parser().process_scoped(input, context, scope, budget)
+        let TextScope { variables, trigger_id } = scope;
+        self.parse(budget, |processor| processor.process_scoped(input, context, TextScope { variables: &mut *variables, trigger_id }, budget))
     }
 }
 
