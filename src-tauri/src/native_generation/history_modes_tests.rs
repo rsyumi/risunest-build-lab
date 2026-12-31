@@ -412,6 +412,11 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             let mut case = case.clone();
             case["messages"] = json!(messages);
             let mut harness = super::output_harness(&server.origin, &case);
+            // A replaced library has no pages of its chats. The first change of a chat makes them.
+            harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
+                conversation_id: "conversation".into(), start: 0, delete_count: 1, messages: vec![messages[0].clone()], conversation: None,
+                configured_index: None, patch: None }]), ..Default::default() });
+            harness.intent.target.expected_revision = harness.store.revision().unwrap();
             let readers = harness.store.active_revision_readers();
             if paged {
                 harness.page_history();

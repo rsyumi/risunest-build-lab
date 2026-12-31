@@ -15771,8 +15771,8 @@
     {
       "path": "src-tauri/src/native_generation/history_modes_tests.rs",
       "mode": "100644",
-      "bytes": 36035,
-      "sha256": "b22110805478f900c7e088f8cd79dc28e6c594277e37f3b0e8519376ae129cff"
+      "bytes": 36588,
+      "sha256": "4e1d11806e5a3e9f2dff4dc23d9234c9c591979e338a6e059be92077a18fc087"
     },
     {
       "path": "src-tauri/src/native_generation/horde_transport.rs",
