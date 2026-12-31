@@ -619,9 +619,11 @@ fn paged_output_skips_only_verified_text_and_keeps_the_reply_after_a_failed_read
             self.0.read(at, projection, b)
         }
         fn span(&self, range: std::ops::Range<usize>, b: &Budget) -> Result<HistorySpan, StageError> {
-            let first = range.start;
+            // All stored messages are one page, and only the first is known to be plain.
+            let end = range.end;
             let mut span = self.0.span(range, b)?;
-            span.parse_identity = first == 0;
+            span.end = end;
+            span.parse_identity = end == 1;
             Ok(span)
         }
     }

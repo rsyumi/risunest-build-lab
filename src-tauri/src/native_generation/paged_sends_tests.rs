@@ -45,7 +45,7 @@ fn settle(value: &mut Value, made: &mut Vec<String>) {
 fn name_made(text: &mut String, made: &mut Vec<String>) {
     let mut at = 0;
     while at + 36 <= text.len() {
-        let Some(id) = text.get(at..at + 36).filter(|id| id.as_bytes()[8] == b'-' && uuid::Uuid::try_parse(id).is_ok()).map(str::to_owned) else { at += 1; continue };
+        let Some(id) = text.get(at..at + 36).filter(|id| uuid::Uuid::try_parse(id).is_ok()).map(str::to_owned) else { at += 1; continue };
         let place = made.iter().position(|known| *known == id).unwrap_or_else(|| { made.push(id); made.len() - 1 });
         let name = format!("made-{place}");
         text.replace_range(at..at + 36, &name);
@@ -201,12 +201,6 @@ async fn send(case: &Value, paged: bool) -> Value {
             else { SendMedia::Missing })
     }));
     refuse(&harness.store, &case["refuses"]);
-    if case["scratch"] == "refused" {
-        let scratch = harness.store.repository_root().join("external-storage").join("scratch");
-        std::fs::create_dir_all(&scratch).unwrap();
-        std::fs::remove_dir(&scratch).unwrap();
-        std::fs::write(&scratch, "").unwrap();
-    }
     let readers = harness.store.active_revision_readers();
     let (mut ended, mut parent, mut lost) = (Vec::new(), None::<Ticket>, case["lost"].as_u64());
     let begun = Arc::<AtomicUsize>::default();
@@ -643,9 +637,6 @@ async fn listeners_after_a_reply_are_the_same_from_pages() {
         case("a macro in the reply", chat(41, |_| {}), json!({"replies":[{"content":"Says {{previous_chat_log::0}} {{chat_index}} {{role}} {{setvar::mood::calm}}."}],"character":{"customscript":rule("$&")}}), &["Says"]),
         case("a rule that reads an old message", chat(41, |_| {}), json!({"character":{"customscript":rule("reply to {{previous_chat_log::0}}")}}), &["reply to Row 0."]),
         case("a rule that reads an old message, streamed", chat(41, |_| {}), json!({"replies":streamed(&["Synthetic ","reply."]),"character":{"customscript":rule("reply to {{previous_chat_log::0}}")}}), &["reply to Row 0."]),
-        // More than a copy of the messages holds in memory.
-        case("a rule that reads an old message, streamed without a place for a copy", chat(41, |rows| rows[1]["promptInfo"] = json!({"promptName":"a".repeat(5 << 20)})),
-            json!({"scratch":"refused","replies":streamed(&["Synthetic ","reply."]),"character":{"customscript":rule("reply to {{previous_chat_log::0}}")}}), &["reply to Row 0."]),
         case("a listener that reads", chat(41, |_| {}), json!({"lua":listener("value = value .. reads(id, 0, 20)")}), &["Row 0.|Row 20."]),
         case("a listener that writes", chat(41, |_| {}), json!({"lua":listener("setChat(id, 2, 'By the listener.') insertChat(id, 0, 'user', 'In front.') value = value .. reads(id, 0, 3)")}), &["In front.|By the listener."]),
         case("a listener that cuts", chat(41, |_| {}), json!({"lua":listener("cutChat(id, 5, 99) value = value .. reads(id, 0)")}), &["Row 5."]),

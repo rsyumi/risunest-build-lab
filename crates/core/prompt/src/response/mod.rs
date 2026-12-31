@@ -1104,14 +1104,21 @@ impl ResponseStage {
         let length = self.length(budget)?;
         let mut next = 0;
         let mut inspect_until = 0;
+        let mut mixed = false;
         while next < length {
             budget.check()?;
-            if let Some(history) = self.history.as_ref().filter(|_| next >= inspect_until) {
-                let range = self.history_start + next..self.history_start + length;
-                let span = history.span(range.clone(), budget)?;
-                if span.end <= range.start || span.end > range.end { return Err(invalid("history-range")); }
-                inspect_until = span.end - self.history_start;
-                if span.parse_identity { next = inspect_until; continue; }
+            if let Some(history) = &self.history {
+                let at = self.history_start + next;
+                if next >= inspect_until {
+                    let range = at..self.history_start + length;
+                    let span = history.span(range.clone(), budget)?;
+                    if span.end <= range.start || span.end > range.end { return Err(invalid("history-range")); }
+                    inspect_until = span.end - self.history_start;
+                    if span.parse_identity { next = inspect_until; continue; }
+                    mixed = inspect_until > next + 1;
+                }
+                // A span of several messages tells only that one of them needs the pass.
+                if mixed && history.span(at..at + 1, budget)?.parse_identity { next += 1; continue; }
             }
             let index = next;
             next += 1;

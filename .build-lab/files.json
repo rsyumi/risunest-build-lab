@@ -3999,8 +3999,8 @@
     {
       "path": "crates/core/prompt/src/response/mod.rs",
       "mode": "100644",
-      "bytes": 70112,
-      "sha256": "4528a012c7fd50fb32841892267d61acf9022566b29eb2dfc37a098294bd7e27"
+      "bytes": 70457,
+      "sha256": "2c4f5b87748335a24243423399ee52fef57947a2cd95ee90410b6271259fc259"
     },
     {
       "path": "crates/core/prompt/src/response/text.rs",
@@ -4053,8 +4053,8 @@
     {
       "path": "crates/core/prompt/tests/response_protocol.rs",
       "mode": "100644",
-      "bytes": 61474,
-      "sha256": "7309ef7e423a2affe964d06da4367db1a9104f80db5ef962aaa77b0db6f20adb"
+      "bytes": 61586,
+      "sha256": "2bb3b49f766bc114231d2cd7d743553eb6a960de7e0c5fd9238a1ce125922428"
     },
     {
       "path": "crates/core/prompt/tests/response_support/mod.rs",
@@ -15771,8 +15771,8 @@
     {
       "path": "src-tauri/src/native_generation/history_modes_tests.rs",
       "mode": "100644",
-      "bytes": 36358,
-      "sha256": "88bff5fc796f8a3479c3ffaf808caae1f8edfab373d78d2c4f39aa43c02c8bf3"
+      "bytes": 36380,
+      "sha256": "00866429669d1cf6a598a0da07bdaeaf5a51343d604f455f0f88e4690d6bee4b"
     },
     {
       "path": "src-tauri/src/native_generation/horde_transport.rs",
@@ -16161,8 +16161,8 @@
     {
       "path": "src-tauri/src/native_generation/owner_tests.rs",
       "mode": "100644",
-      "bytes": 574178,
-      "sha256": "e4a23bb47fa5a3d4385eaeab0af181df04bf26b57e358d80f64a32310c7faf36"
+      "bytes": 576119,
+      "sha256": "291f62c46671e18eac4a6f7653cdb654bf8dcd7a1dc3f652fd99213536f6a647"
     },
     {
       "path": "src-tauri/src/native_generation/page_model.rs",
@@ -16173,8 +16173,8 @@
     {
       "path": "src-tauri/src/native_generation/paged_sends_tests.rs",
       "mode": "100644",
-      "bytes": 87787,
-      "sha256": "05a7de3342d372812aa67ffab211bfa3d9b957c55bddf18b97e67f86d11e03dd"
+      "bytes": 87060,
+      "sha256": "d616a5d5371eb30d45189f7d4e6e24015f82a6cf15edcc1b10531530cb003ce7"
     },
     {
       "path": "src-tauri/src/native_generation/paid_memory.rs",
@@ -16569,8 +16569,8 @@
     {
       "path": "src-tauri/src/native_generation/waits_tests.rs",
       "mode": "100644",
-      "bytes": 17035,
-      "sha256": "b28118733292a4511af23f0fcd1ed55190c3676f24da9f5ed6a53e5f3ad659f0"
+      "bytes": 17130,
+      "sha256": "e8fa0823cd55efacacd7f2060e16b20bf1b2fbba42565407226699506190eec6"
     },
     {
       "path": "src-tauri/src/native_log/file_export.rs",

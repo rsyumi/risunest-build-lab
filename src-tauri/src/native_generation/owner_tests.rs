@@ -3546,6 +3546,39 @@ fn a_send_releases_its_history_before_it_waits_for_the_reply() {
     }
 }
 
+// The scripts of a stream read the messages from a copy. Without a place for it the text is kept but not shown, and the
+// scripts run once the reply is complete.
+#[tokio::test]
+async fn a_stream_whose_messages_cannot_be_copied_stores_its_processed_reply() {
+    let end = Arc::new(Notify::new());
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":"Raw"},"done":false})), None),
+        (stream_line(&json!({"message":{"content":" text."},"done":true})), Some(end.clone())),
+    ])]).await;
+    // More than a copy holds in memory.
+    let unread = json!({"promptName":"a".repeat(5 << 20)});
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
+        "messages":[{"role":"char","data":"First.","chatId":"first","promptInfo":unread}, {"role":"user","data":"Last.","chatId":"last"}],
+        "character":{"customscript":[output_rule("^Raw", "{{previous_chat_log::0}}")]}}));
+    harness.page_history();
+    let scratch = harness.store.repository_root().join("external-storage").join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::remove_dir(&scratch).unwrap();
+    std::fs::write(&scratch, "").unwrap();
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    let kept = tokio::time::timeout(std::time::Duration::from_secs(10), live.wait_for_publication(0)).await;
+    assert!(kept.expect("the stream must go on"));
+    assert_eq!((live.checkpoint_snapshot().unwrap().1.text.as_ref(), live.newest()), ("Raw", None));
+    end.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_eq!(harness.messages().last().unwrap()["data"], "First. text.");
+}
+
 #[test]
 fn streamed_send_preview_has_a_fresh_work_interval() {
     use super::{ollama_decode::Cancellation, owner_response::{Previewed, Refusal, Response}};
