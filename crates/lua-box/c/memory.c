@@ -1,0 +1,87 @@
+/* The memory of an engine. It grows inside reserved addresses, and moves to a larger reservation when they are full.
+   The generated code reads the address again wherever the memory may have grown: keep-address.mjs sees to that.
+   Nothing here ends the process: what the host or the system refuses is an allocation that fails inside the engine. */
+#include "wasm-rt.h"
+#include "memory.h"
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+static void* reserve(size_t bytes) { return VirtualAlloc(NULL, bytes, MEM_RESERVE, PAGE_NOACCESS); }
+static bool commit(uint8_t* at, size_t bytes) { return !bytes || VirtualAlloc(at, bytes, MEM_COMMIT, PAGE_READWRITE); }
+static void release(void* at, size_t bytes) { (void)bytes; VirtualFree(at, 0, MEM_RELEASE); }
+#else
+#include <sys/mman.h>
+static void* reserve(size_t bytes) { void* at = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); return at == MAP_FAILED ? NULL : at; }
+static bool commit(uint8_t* at, size_t bytes) { return !bytes || !mprotect(at, bytes, PROT_READ | PROT_WRITE); }
+static void release(void* at, size_t bytes) { munmap(at, bytes); }
+#endif
+
+/* The addresses that belong to a size. Few engines leave the first step. */
+static size_t room(size_t bytes) {
+  size_t step = (size_t)32 << 20;
+  while (step < bytes) step *= 3;
+  return step;
+}
+
+/* Addresses with `bytes` of memory at their start, or NULL. */
+static uint8_t* block(size_t bytes) {
+  uint8_t* data = reserve(room(bytes));
+  if (data && !commit(data, bytes)) { release(data, room(bytes)); data = NULL; }
+  return data;
+}
+
+#ifdef LUA_BOX_MOVING_MEMORY
+/* For tests. Every growth moves the memory. The old addresses stay taken without access, so that any use of them ends the
+   process. */
+#include <stdlib.h>
+static bool stays(size_t old, size_t bytes) { (void)old; (void)bytes; return false; }
+static void leave(void* at, size_t bytes) {
+#ifdef _WIN32
+  if (!VirtualFree(at, bytes, MEM_DECOMMIT)) abort();
+#else
+  if (mmap(at, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
+#endif
+}
+#else
+static bool stays(size_t old, size_t bytes) { return room(bytes) == room(old); }
+static void leave(void* at, size_t bytes) { release(at, bytes); }
+#endif
+
+void wasm_rt_allocate_memory(wasm_rt_memory_t* memory, uint64_t pages, uint64_t most, bool is64, uint32_t page) {
+  size_t bytes = (size_t)(pages * page);
+  *memory = (wasm_rt_memory_t){ .page_size = page, .max_pages = most, .is64 = is64 };
+  if (!lua_box_admit(memory, bytes)) wasm_rt_trap(WASM_RT_TRAP_OOB);
+  memory->data = block(bytes);
+  if (!memory->data) { lua_box_refund(memory, bytes, true); wasm_rt_trap(WASM_RT_TRAP_OOB); }
+  memory->pages = pages;
+  memory->size = bytes;
+}
+
+static bool grow(wasm_rt_memory_t* memory, size_t old, size_t bytes) {
+  if (stays(old, bytes)) return commit(memory->data + old, bytes - old);
+  uint8_t* data = block(bytes);
+  if (!data) return false;
+  memcpy(data, memory->data, old);
+  leave(memory->data, room(old));
+  memory->data = data;
+  return true;
+}
+
+uint64_t wasm_rt_grow_memory(wasm_rt_memory_t* memory, uint64_t more) {
+  uint64_t before = memory->pages;
+  if (more > memory->max_pages - before) return UINT64_MAX;
+  size_t old = (size_t)memory->size, added = (size_t)(more * memory->page_size);
+  if (!lua_box_admit(memory, added)) return UINT64_MAX;
+  if (!grow(memory, old, old + added)) { lua_box_refund(memory, added, true); return UINT64_MAX; }
+  memory->pages = before + more;
+  memory->size = old + added;
+  return before;
+}
+
+void wasm_rt_free_memory(wasm_rt_memory_t* memory) {
+  if (!memory->data) return;
+  release(memory->data, room((size_t)memory->size));
+  lua_box_refund(memory, (size_t)memory->size, false);
+  memory->data = NULL;
+  memory->size = memory->pages = 0;
+}

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use risunest_ir::{budget::{Budget, Charge}, stage::Effect, Text, Value};
-use risunest_lua_engine::{ValueLimits, VariableValue};
+use risunest_native_lua_experimental::{ValueLimits, VariableValue};
 use serde_json::Value as Json;
 
 use super::lua_edit::{property_key, storage_key};
@@ -29,7 +29,7 @@ pub(crate) trait VariableReader {
 
 pub(crate) fn string_key(key: &str, budget: &Budget) -> Result<VariableValue, String> {
     let held = Arc::new(budget.reserve_owned(key.len().saturating_mul(4).saturating_add(128)).map_err(ir)?);
-    Ok(VariableValue::scalar(risunest_lua_engine::Scalar::String(key.to_owned()),
+    Ok(VariableValue::scalar(risunest_native_lua_experimental::Scalar::String(key.to_owned()),
         super::lua_edit::LIMITS.values).retain(held))
 }
 

@@ -15,7 +15,7 @@ use crate::render_display_cbs::history::History;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaReply, LuaTrigger, PageCall, ScopedTextProcessor};
 use risunest_ir::{Budget, Charge, Text, Value};
 use risunest_lorebook::selector::LoreInput;
-use risunest_lua_engine::{Cancellation, DateRead, Scalar, ValueLimits, VariableValue};
+use risunest_native_lua_experimental::{Cancellation, DateRead, Scalar, ValueLimits, VariableValue};
 use risunest_records::edits::window_at_index;
 use serde_json::Value as Json;
 use std::{cell::RefCell, collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, ops::ControlFlow, rc::Rc,

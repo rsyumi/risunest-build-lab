@@ -65,6 +65,16 @@ impl MemoryState {
         prev_limit as usize
     }
 
+    // The system refused an allocation that was already counted. Lua then collects garbage, tries once more, and raises
+    // its memory error.
+    #[inline]
+    fn undo(&mut self, mem_diff: isize) {
+        self.used_memory -= mem_diff;
+        if let Some(budget) = self.budget.as_ref().filter(|_| mem_diff > 0) {
+            budget.release(mem_diff as usize);
+        }
+    }
+
     // This function is used primarily for calling `lua_pushcfunction` in lua5.1/jit/luau
     // to bypass the memory limit (if set).
     #[cfg(any(feature = "lua51", feature = "luajit", feature = "luau"))]
@@ -152,7 +162,7 @@ unsafe extern "C" fn allocator(
         // Allocate new memory
         let new_ptr = alloc::alloc(new_layout) as *mut c_void;
         if new_ptr.is_null() {
-            alloc::handle_alloc_error(new_layout);
+            mem_state.undo(mem_diff);
         }
         return new_ptr;
     }
@@ -161,7 +171,8 @@ unsafe extern "C" fn allocator(
     let old_layout = Layout::from_size_align_unchecked(osize, ffi::SYS_MIN_ALIGN);
     let new_ptr = alloc::realloc(ptr as *mut u8, old_layout, nsize) as *mut c_void;
     if new_ptr.is_null() {
-        alloc::handle_alloc_error(old_layout);
+        mem_state.undo(mem_diff);
+        return new_ptr;
     }
     if mem_diff < 0 {
         if let Some(budget) = &mem_state.budget {

@@ -1,0 +1,14 @@
+diff --git a/crates/lua-src-terminal/lua-5.4.9/lstrlib.c b/crates/lua-src-terminal/lua-5.4.9/lstrlib.c
+index 63c09f6e9..4d06df12d 100644
+--- a/crates/lua-src-terminal/lua-5.4.9/lstrlib.c
++++ b/crates/lua-src-terminal/lua-5.4.9/lstrlib.c
+@@ -694,7 +694,8 @@ static const char *lmemfind (lua_State *L, const char *s1, size_t l1,
+     l2--;  /* 1st char will be checked by 'memchr' */
+     l1 = l1-l2;  /* 's2' cannot be found after that */
+     while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {
+-    lua_risu_pollnow(L);
++      if (l2 < 4096) lua_risu_checkpoint(L);
++      else lua_risu_pollnow(L);
+       init++;   /* 1st char is already checked */
+       if (memcmp(init, s2+1, l2) == 0)
+         return init-1;

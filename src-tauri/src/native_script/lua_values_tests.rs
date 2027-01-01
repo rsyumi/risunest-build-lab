@@ -1,7 +1,7 @@
 use super::access::{AccessPool, Error, Exposure, FinishMode, Limits as StoreLimits, OwnerPermit, ScriptStoreAccess};
 use super::lua_scalar_adapter::{HandlerResult, Outcome, Permissions, Progress, ScalarAdapter};
 use crate::persistent_store::{script_access::Target, CheckpointMode, ConversationMutation, PersistentStore, WorkingSetCommit};
-use risunest_lua_engine::{Cancellation, Limits, Scalar};
+use risunest_native_lua_experimental::{Cancellation, Limits, Scalar};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 
@@ -37,13 +37,14 @@ fn scope(store: &Rc<RefCell<PersistentStore>>, pool: &AccessPool, exposure: Expo
         library_identity: store.library_identity().unwrap(), binding_authority: store.lww_binding_authority().unwrap() };
     Rc::new(ScriptStoreAccess::open(&store, target, store.revision().unwrap(), OwnerPermit::new(), exposure, pool).unwrap())
 }
-fn adapter(source: &str) -> ScalarAdapter { ScalarAdapter::initialize_values(source, Limits::default(), Duration::from_secs(5)).unwrap() }
+fn limits() -> Limits { Limits { instructions_per_slice: 100_000, ..Limits::default() } }
+fn adapter(source: &str) -> ScalarAdapter { ScalarAdapter::initialize_values(source, limits(), Duration::from_secs(5)).unwrap() }
 fn begin(adapter: &mut ScalarAdapter, access: &Rc<ScriptStoreAccess>, store: &Rc<RefCell<PersistentStore>>) -> Progress {
     adapter.begin("run", access.clone(), store.clone(), Permissions::Safe, false, Cancellation::default()).unwrap()
 }
 fn finish(adapter: &mut ScalarAdapter, mut progress: Progress) -> Outcome {
     for _ in 0..100_000 { match progress { Progress::Finished(outcome) => return outcome, Progress::Suspended => progress = adapter.step() } }
-    panic!("values test exceeded its bound of yields");
+    panic!("values test exceeded scheduler bound");
 }
 fn call(adapter: &mut ScalarAdapter, access: &Rc<ScriptStoreAccess>, store: &Rc<RefCell<PersistentStore>>) -> Outcome {
     let progress = begin(adapter, access, store); finish(adapter, progress)
@@ -145,7 +146,7 @@ fn conversion_reentry_and_full_argument_clone_errors_preserve_real_prefix() {
 #[test]
 fn escaped_output_limit_fails_without_truncation_or_losing_pending_state() {
     let (_directory, store) = fixture(json!([{"role":"user","data":"\n".repeat(600)}])); let pool = AccessPool::new(settings()).unwrap();
-    let access = scope(&store, &pool, Exposure::Full); let mut limits = Limits::default(); limits.values.utf8_bytes = 1024;
+    let access = scope(&store, &pool, Exposure::Full); let mut limits = limits(); limits.values.utf8_bytes = 1024;
     let mut adapter = ScalarAdapter::initialize_values("function run(id) setState(id,'before',true); local ok,err=pcall(getFullChat,id); assert(not ok and tostring(err):find('encoded-history-bytes',1,true)); return getState(id,'before') end", limits, Duration::from_secs(5)).unwrap();
     assert_eq!(call(&mut adapter, &access, &store).result, HandlerResult::Returned(Scalar::Boolean(true)));
     assert_eq!(commit(&access, &store).error, None);
@@ -158,8 +159,8 @@ fn escaped_output_limit_fails_without_truncation_or_losing_pending_state() {
 #[test]
 fn fixed_module_profile_preserves_source_allowance_and_excludes_unimplemented_capabilities() {
     let source = "function run(id) assert(package==nil and io==nil and os==nil and debug==nil and hostAwait==nil); local old=error; error=function() end; assert(not pcall(require,'other')); error=old; assert(require('json')==json); return true end";
-    let mut tiny = Limits::default(); tiny.memory_bytes = 1024; assert!(ScalarAdapter::initialize_values(source, tiny, Duration::from_secs(5)).is_err());
-    let mut limits = Limits::default(); limits.source_bytes = source.len();
+    let mut tiny = limits(); tiny.memory_bytes = 1024; assert!(ScalarAdapter::initialize_values(source, tiny, Duration::from_secs(5)).is_err());
+    let mut limits = limits(); limits.source_bytes = source.len();
     let mut adapter = ScalarAdapter::initialize_values(source, limits, Duration::from_secs(5)).unwrap();
     assert!(ScalarAdapter::initialize_values(&(source.to_owned()+" "), limits, Duration::from_secs(5)).is_err());
     let (_directory, store) = fixture(corpus()["rows"].clone()); let pool = AccessPool::new(settings()).unwrap(); let access = scope(&store, &pool, Exposure::Full);
@@ -185,7 +186,7 @@ fn json_shape_budgets_include_array_root_keys_default_time_and_field_depth() {
     for (nodes, depth, full_succeeds, error) in [(5, 128, false, "json-nodes"), (6, 128, true, ""),
         (64, 1, false, "json-depth"), (64, 2, true, "")] {
         let (_directory, store) = fixture(json!([{"data":"x"}])); let pool = AccessPool::new(settings()).unwrap();
-        let access = scope(&store, &pool, Exposure::Full); let mut limits = Limits::default();
+        let access = scope(&store, &pool, Exposure::Full); let mut limits = limits();
         limits.values.nodes = nodes; limits.values.depth = depth;
         let check = if full_succeeds { "assert(ok and value=='[{\"data\":\"x\",\"time\":0}]')".to_owned() }
             else { format!("assert(not ok and tostring(value):find('{error}',1,true))") };
@@ -202,7 +203,7 @@ fn json_shape_budgets_include_array_root_keys_default_time_and_field_depth() {
 fn history_projection_admits_row_count_before_traversal_and_retains_output_until_drop() {
     use super::lua_values::HistoryOutput;
     use risunest_ir::Budget;
-    let output = || HistoryOutput { full: false, limits: Limits::default().values, sink: None };
+    let output = || HistoryOutput { full: false, limits: limits().values, sink: None };
     let budget = Budget::new(super::lua_edit::ir_limits(), Default::default()).unwrap();
     let before = budget.owned_bytes();
     let error = output().many(usize::MAX, &budget, |_| panic!("row traversal preceded count admission")).err().unwrap();
@@ -226,7 +227,7 @@ fn history_projection_reserves_sort_scratch_before_allocating_keys() {
     let row = json!({"data":fields});
     let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: Budget::context_bytes() + 900,
         ..super::lua_edit::ir_limits() }, Default::default()).unwrap();
-    let output = HistoryOutput { full: false, limits: Limits::default().values, sink: None };
+    let output = HistoryOutput { full: false, limits: limits().values, sink: None };
     assert!(matches!(output.project_one(Some(&row), &budget), Err(Error::Limit("encoded-history-quota"))));
     assert_eq!(budget.owned_bytes(), Budget::context_bytes());
 }
