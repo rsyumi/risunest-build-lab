@@ -97,6 +97,35 @@ pub fn an_interaction_can_throw_or_refuse_after_it_read_its_arguments(engine: &d
     "#), Outcome::Handler(text("userdata:no prompt,offline,답,nil")));
 }
 
+// The app forgets what a run asked when that run is over.
+pub fn a_source_ends_with_the_answers_to_the_calls_it_left_open(engine: &dyn Engine) {
+    let open = Rc::new(RefCell::new(Vec::new()));
+    let (asked, waiting, over) = (open.clone(), open.clone(), open.clone());
+    let sequence = Cell::new(0);
+    let picture = Function::interaction(true, 1, false, |_| true, move |arguments, _| {
+        let GateArgument::String(name) = &arguments[0] else { return Interaction::Refused };
+        sequence.set(sequence.get() + 1);
+        asked.borrow_mut().push((sequence.get(), units(&String::from_utf8_lossy(name))));
+        Interaction::Pending(sequence.get())
+    });
+    let services = Services { wait: Box::new(move |wait| match (wait, waiting.borrow_mut().pop()) {
+        (Wait::Timer(_), _) => InteractionReply::Timer,
+        (Wait::Interaction(_), Some((id, name))) => InteractionReply::Text(id, name),
+        (Wait::Interaction(_), None) => InteractionReply::Cancelled,
+    }), ..Services::default() };
+    let functions = vec![("picture", picture), ("sleep", Function::timer(|_| TimerCall::Start(Duration::ZERO)))];
+    let mut script = Script::with(engine, functions, With { services, ..With::default() });
+    script.load("
+        trace = ''
+        for _, name in ipairs({ 'a', 'b' }) do picture(name):next(function(found) trace = trace .. found end) end
+        picture('first'):next(function() picture('later'):next(function() trace = trace .. 'late' end) end)
+        function run(id) sleep(id):await() return trace end
+    ");
+    // The call behind an answer is open, and the app drops it with the run.
+    assert_eq!(over.take(), [(4, units("later"))]);
+    assert_eq!(script.call("run", &["key"]), Outcome::Handler(text("ba")));
+}
+
 pub fn a_cancelled_wait_ends_the_script(engine: &dyn Engine) {
     let pending = || Function::interaction(false, 1, false, |_| true, |_, _| Interaction::Pending(1));
     let cancelled = || Function::interaction(false, 1, false, |_| true, |_, _| Interaction::Cancelled);

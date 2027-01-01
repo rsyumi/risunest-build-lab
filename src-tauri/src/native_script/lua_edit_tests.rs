@@ -622,9 +622,15 @@ fn check_native_failure_keeps_writes(ending: &str, limits: risunest_ir::Limits, 
     let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = shown.clone();
     let notice: RequestListenerNoticeSink = Arc::new(move |kind| sink.lock().unwrap().push(kind));
-    let reply = answer_with_notice(&mut host(), request(LuaMode::Script(ScriptMode::EditOutput), Value::Text(Text::from_str("a", &budget).unwrap())),
+    let mut host = host();
+    let (calls, asked) = std::sync::mpsc::sync_channel::<super::lua_edit::NestedCall>(4);
+    host.calls = Some(super::lua_edit::OwnerCalls { calls, interactions: true, reread: false });
+    let owner = std::thread::spawn(move || asked.into_iter().for_each(drop));
+    let reply = answer_with_notice(&mut host, request(LuaMode::Script(ScriptMode::EditOutput), Value::Text(Text::from_str("a", &budget).unwrap())),
         Context { owner: "char-b", triggers: &triggers, records: Records::Store { access: &access, store: &store }, cancellation: &Cancellation::default(), budget: &budget },
         Some(&notice), false).unwrap();
+    drop(host);
+    owner.join().unwrap();
     let HostReply::Lua(reply) = reply else { panic!("{reply:?}") };
     assert_eq!(text_of(&reply.value), Some("a"));
     assert_eq!(shown.lock().unwrap().as_slice(), [RequestListenerNotice::Error { message: message.into(), script: Some(triggers[0].clone()) }]);
@@ -642,6 +648,50 @@ fn check_native_failure_keeps_writes(ending: &str, limits: risunest_ir::Limits, 
 #[test]
 fn an_unserved_host_function_keeps_prior_writes() {
     check_native_failure_keeps_writes("return cbs('unsupported')", ir_limits(), "cbs is not available here");
+}
+
+#[test]
+fn a_script_that_shows_or_asks_too_much_is_told_so() {
+    check_native_failure_keeps_writes("for _ = 1, 4097 do alertNormal(id, 'x') end return value", ir_limits(), "the script shows too many notices");
+    check_native_failure_keeps_writes("for _ = 1, 65537 do getTokens(id, 'x') end return value", ir_limits(),
+        "the script starts too many calls without waiting for them");
+}
+
+// The owner answers a call only while the run that started it lasts.
+#[test]
+fn an_avatar_that_top_level_code_asks_for_is_there_for_the_handler() {
+    use super::lua_edit::{Call, CallStatus, HostAnswer, HostCall, OwnerCalls};
+    use risunest_ir::stage::PageCall;
+    let budget = budget();
+    let mut host = host();
+    let (calls, asked) = std::sync::mpsc::sync_channel::<super::lua_edit::NestedCall>(4);
+    host.calls = Some(OwnerCalls { calls, interactions: true, reread: false });
+    let paid = budget.clone();
+    let owner = std::thread::spawn(move || for call in asked {
+        let _ = call.answer.send(match call.call {
+            HostCall::Page(PageCall::GetMainImage { .. }) => HostAnswer::Page(HostReply::Value(Value::Text(Text::from_str("{{inlay::avatar}}", &paid).unwrap()))),
+            HostCall::Sleep { .. } => HostAnswer::Elapsed,
+            call => panic!("{call:?}"),
+        });
+    });
+    let source: Rc<dyn Conversation> = Rc::new(super::lua_view::Overlay::new(one_row(), &LuaView::default(), true, &budget).unwrap());
+    let code = "async(function() icon = getCharacterImage('') end)()
+        onStart = async(function(id) sleep(id, 0):await() return icon end)";
+    let outcome = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener, source: &source,
+        cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+    drop(host);
+    owner.join().unwrap();
+    assert_eq!((outcome.status, text_of(&outcome.value)), (CallStatus::Returned, Some("{{inlay::avatar}}")));
+}
+
+#[test]
+fn what_a_script_logs_leaves_the_values_of_the_send() {
+    let budget = Budget::new(risunest_ir::Limits { max_values: 300, ..ir_limits() }, Default::default()).unwrap();
+    let values = |count: usize| format!("[{}0]", "0,".repeat(count - 2));
+    let code = format!("function onStart(id) for _ = 1, 4 do logMain('{}') end return 'logged' end", values(200));
+    let reply = run_trigger(&mut host(), &one_row(), trigger_request(&code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget);
+    assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("logged")), "{reply:?}");
+    assert!(json::parse_json(&values(200), &budget).is_ok());
 }
 
 #[test]

@@ -16,8 +16,6 @@ export const protocolManifests = [
   'crates/cbs-experimental/Cargo.toml',
   'crates/pka-rapidcbs/Cargo.toml',
   'crates/lua-engine/Cargo.toml',
-  'crates/lua-wire/Cargo.toml',
-  'crates/lua-box/Cargo.toml',
 ]
 export const hostManifests = [
   'src-tauri/Cargo.toml',
