@@ -6709,6 +6709,18 @@
       "sha256": "8640a4fb9f161e1f6fdf3dcddf72fb5dcfb5af7e9710c1a10499c48cb1ffc75a"
     },
     {
+      "path": "crates/lua-box/guest/packed/guest.br",
+      "mode": "100644",
+      "bytes": 545121,
+      "sha256": "f7dc9d1d6c64361dbc87a484624f26a722e91d4d27c83abad37be60fc9076f92"
+    },
+    {
+      "path": "crates/lua-box/guest/packed/guest.json",
+      "mode": "100644",
+      "bytes": 17196,
+      "sha256": "a98056d030f8bcc30fd751623aeac40e282c6dc8b0266bb3a3a937b425f2b7b7"
+    },
+    {
       "path": "crates/lua-box/guest/src/lib.rs",
       "mode": "100644",
       "bytes": 11201,
