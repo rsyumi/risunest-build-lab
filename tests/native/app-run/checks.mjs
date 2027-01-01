@@ -433,15 +433,14 @@ const sends = [
         const done = s.expect()
         await s.press(index, 'button:has(> svg.lucide-bot)')
         await s.dialog('Input Tokens')
-        // The engines differ in the spaces between the fields of a line.
-        const lines = rows => rows.map(row => row.replace(/\s/g, '')).filter(Boolean)
+        // The engines differ in the spaces between the fields of a line, and the languages of the machines in the commas of a number.
+        const lines = rows => rows.map(row => row.replace(/[\s,]/g, '')).filter(Boolean)
         const table = async () => lines(await s.app.evaluate(() => __appRun.all('.risunest-dialog .tabular-nums > :not(p)').map(__appRun.text)))
-        const count = tokens => tokens.toLocaleString('en-US')
-        const totals = [`Estimated tokens ${count(inputTokens + outputTokens)} / ${count(maxContext)}`, `Input Tokens ${count(inputTokens)} Output Tokens ${count(outputTokens)}`]
+        const totals = [`Estimated tokens ${inputTokens + outputTokens} / ${maxContext}`, `Input Tokens ${inputTokens} Output Tokens ${outputTokens}`]
         assert.deepEqual(await table(), lines(totals))
         await s.do('click', '.risunest-dialog .tabular-nums button[aria-expanded="false"]')
         const parts = [['Prompt', 'prompt'], ['Character Description', 'description'], ['Persona Prompt', 'persona'], ['Chat', 'chat']]
-        assert.deepEqual(await table(), lines([...totals, parts.map(([label, part]) => `${label} ${count(tokenBreakdown[part])} Tokens`).join(' ')]))
+        assert.deepEqual(await table(), lines([...totals, parts.map(([label, part]) => `${label} ${tokenBreakdown[part]} Tokens`).join(' ')]))
         await s.do('click', '.risunest-dialog button[aria-label="Close"]')
         await s.noDialog()
         await done()
