@@ -4923,26 +4923,26 @@
     {
       "path": "crates/core/regex/examples/review/gen.mjs",
       "mode": "100644",
-      "bytes": 9078,
-      "sha256": "719e5667581cbc517e23a0791284ad466df4d5f86b825e87e4b4f7415a85006c"
+      "bytes": 10535,
+      "sha256": "6536bc6d70dbe4ef8602d23c1cf0c9ea58707ce3206c924b1dd3503792eff75f"
     },
     {
       "path": "crates/core/regex/examples/review/rests.py",
       "mode": "100644",
       "bytes": 1444,
-      "sha256": "dc6832ba8551f549625d4d566c8febb7217137e63570c131a236329008036f8f"
+      "sha256": "d3c63920eb84fc6094a901b36460ce70ef2313022dd7333ec71a844cba5bced3"
     },
     {
       "path": "crates/core/regex/examples/review/run.sh",
       "mode": "100644",
-      "bytes": 2074,
-      "sha256": "17f4a789df20811c2d6f6d2b6a00d8310b3f4eab385ec51a5c596a671ed11ebe"
+      "bytes": 2043,
+      "sha256": "30e75e970bfb1bdc9f53fbde499e88bb431e8690bece3e274c3a131d45ed2d8e"
     },
     {
       "path": "crates/core/regex/examples/review_regex.rs",
       "mode": "100644",
-      "bytes": 17049,
-      "sha256": "1e001e1f3329df64a80a88d722f6e616969a12ade444882432778a6c2264adc8"
+      "bytes": 18665,
+      "sha256": "9ca39de4a4b8596c3458d906e970949b298d20e36d565f0d13f0d69cf95cd34c"
     },
     {
       "path": "crates/core/regex/src/cache.rs",

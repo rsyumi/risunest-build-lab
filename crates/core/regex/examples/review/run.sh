@@ -17,7 +17,7 @@ node $GEN texts $WORK/texts.json
 worker() {
   local w=$1 n=0 focus
   while [ "$(date +%s)" -lt $END ]; do
-    case $(( (w + n) % 5 )) in 0) focus= ;; 1) focus=refs ;; 2) focus=loops ;; 3) focus=starts ;; 4) focus=behind ;; esac
+    case $(( (w + n) % 4 )) in 0|2) focus=keys ;; 1) focus=refs ;; 3) focus=behind ;; esac
     local seed=$(( JOB * 1000000 + w * 10000 + n ))
     node $GEN gen $WORK/texts.json $WORK/l$w $seed 700 $focus >> $EXEC_OUT/gen$w.txt
     cut -f3- $WORK/l$w >> $WORK/all$w

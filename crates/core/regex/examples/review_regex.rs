@@ -189,6 +189,31 @@ fn long(texts: &str, lines: &str, seed: u64) {
     println!("LONGSUM patterns {patterns} chains {chains} matches {matches} searches {searches} only-with-memory {saved} unknown {unknown} wrong {wrong} timed {} median {median:.2}", slower.len());
 }
 
+/// As `time` with a limit in milliseconds: name, units, time without and with the memory, peak with it.
+fn rules(lines: &str, most: u64) {
+    for line in std::fs::read_to_string(lines).unwrap().lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let (name, flags, pattern, text) = (parts[0], parts[1], units(parts[2]), units(parts[3]));
+        let compiled = CompiledPattern::compile(&pattern, flags).unwrap();
+        let mut row = Vec::new();
+        for patience in [u64::MAX, 32] {
+            let limits = MatchLimits { patience, time: Duration::from_millis(most), ..DEFAULT_MATCH_LIMITS };
+            let (mut best, mut result, mut peak) = (f64::MAX, 0, 0);
+            for _ in 0..3 {
+                let (budget, started) = (budget(), Instant::now());
+                let output = compiled.replace(&text, &units("60,36,38,62"), limits, &budget);
+                let took = started.elapsed().as_secs_f64() * 1000.0;
+                best = best.min(took);
+                peak = budget.peak_bytes();
+                result = match output { Ok(v) => { let mut h = Hash(1, 2); v.iter().for_each(|u| h.push(u32::from(*u))); h.0 ^ h.1 } Err(_) => 0 };
+                if took > 60.0 { break; }
+            }
+            row.push((best, result, peak));
+        }
+        println!("{name}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}", text.len(), row[0].0, row[1].0, row[1].2, if row[0].1 == 0 { "limit" } else { "ends" }, if row[1].1 == 0 { "limit" } else if row[0].1 == 0 || row[0].1 == row[1].1 { "ends" } else { "DIFFERS" });
+    }
+}
+
 /// Steps and time of one dumped case by the room that the run has.
 fn rooms(lines: &str) {
     for line in std::fs::read_to_string(lines).unwrap().lines() {
@@ -238,6 +263,7 @@ fn main() {
         "print" => print(&args[2], &args[3]),
         "time" => time(&args[2]),
         "rooms" => rooms(&args[2]),
+        "rules" => rules(&args[2], args[3].parse().unwrap()),
         "long" => long(&args[2], &args[3], args[4].parse().unwrap()),
         _ => panic!(),
     }).unwrap().join().unwrap();

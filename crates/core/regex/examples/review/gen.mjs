@@ -83,6 +83,17 @@ if (mode === 'texts') {
       return ch() }
     const list = d => Array.from({ length: one(4) ? 1 : 2 + r(one(5) ? 9 : 3) }, () => item(d) + (one(3) && d ? item(d - 1) : '')).join('|')
     const starts = () => (one(4) ? item(1) : '') + pick([() => wrap(list(2)), () => list(2), () => `(?<=${list(2)})`, () => `(?<!${list(1)})`, () => `(?=${list(2)})`])() + (one(2) ? item(1) : '')
+    const lit = () => Array.from({ length: 1 + r(3) }, () => esc(pick(alphabet))).join('')
+    const mid = () => pick([() => '', () => wrap(lit() + '|' + lit()) + pick(['*', '+', '*?', '{1,3}', '{2,}']), () => esc(pick(alphabet)) + pick(['*', '+', '*?', '?']), () => wrap(lit() + '|' + lit() + pick(['|', ''])), () => pick(['[^]*?', '[^]*', '.+?', '\\w*']), () => wrap(esc(pick(alphabet)) + '+') + pick(['+', '*', '{2,3}'])])()
+    const grp = () => { groups++; return '\u0002' + pick([() => lit() + '|' + lit(), () => lit() + '|' + lit() + '|' + lit(), () => wrap(lit() + '|' + lit()) + pick(['+', '*', '+?', '{1,2}']), () => mid() + esc(pick(alphabet)) + mid(), () => wrap(lit() + '|' + lit()) + mid() + lit(), () => '.' + pick(['+', '+?', '{1,3}']), () => pick(looks) + lit() + ')' + mid() + lit()])() + ')' }
+    const keys = () => { const back = one(3), n = one(3) ? 2 : 1, parts = []
+      for (let i = 0; i < n; i++) parts.push(grp(), mid())
+      if (one(3)) parts.push(pick(looks) + mid() + '\u0001' + (one(2) ? mid() : '') + ')')
+      for (let i = 0; i < 1 + r(2); i++) parts.push('\u0001', mid())
+      let s = (back ? parts.reverse() : parts).join('')
+      if (one(3)) s = wrap(s) + pick(['+', '*', '{2}', '{1,2}'])
+      if (back) s = pick(['(?<=', '(?<=', '(?<!']) + s + ')'; else if (one(5)) s = pick(['(?=', '(?!']) + s + ')'
+      return (one(3) ? mid() : '') + s + (one(2) ? lit() : '') }
     let V = false, U = false
     const simple = a => a && !'^$\\b\\B'.includes(a) && a !== '\u0001' ? (/^(\[.*\]|\\.|.|\\n)$/su.test(a) ? a : wrap(a)) + quant() : a
     const lines = [], texts = sets
@@ -102,8 +113,8 @@ if (mode === 'texts') {
     let invalid = 0, slow = 0
     while (lines.length < count) {
       const set = focus === 'starts' ? pick([0,1,2,3,3,4,4,5,6,7,8,9,10,11,12,12,13,14]) : pick([0,0,0,0,1,2,2,3,3,4,5,6,7]); alphabet = alphabets[set]; groups = 0; const unicode = one(3), v = one(6); V = v; U = unicode || v
-      let s = focus === 'starts' ? starts() : focus === 'behind' ? (one(2) ? gen(1 + r(4)).s : '') + pick(['(?<=', '(?<=', '(?<!', '(?=', '(?!']) + gen(3 + r(8)).s + (one(2) ? '\u0001' : '') + ')' : gen(3 + r(10)).s
-      if (focus !== 'starts' && one(3)) s += gen(1 + r(5)).s
+      let s = focus === 'starts' ? starts() : focus === 'keys' ? keys() : focus === 'behind' ? (one(2) ? gen(1 + r(4)).s : '') + pick(['(?<=', '(?<=', '(?<!', '(?=', '(?!']) + gen(3 + r(8)).s + (one(2) ? '\u0001' : '') + ')' : gen(3 + r(10)).s
+      if (focus !== 'starts' && focus !== 'keys' && one(3)) s += gen(1 + r(5)).s
       if (!groups && s.includes('\u0001')) { groups = 1; s = '\u0002' + gen(2).s + ')' + s }
       let flags = (one(3) || ((set === 2 || set === 4 || set === 6) && !one(4)) ? 'i' : '') + (one(4) ? 'm' : '') + (one(4) ? 's' : '') + (v ? 'v' : unicode ? 'u' : '')
       const named = one(5)
