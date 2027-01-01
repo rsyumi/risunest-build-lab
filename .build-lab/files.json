@@ -6723,8 +6723,8 @@
     {
       "path": "crates/lua-box/src/host.rs",
       "mode": "100644",
-      "bytes": 18767,
-      "sha256": "50f1f709ce92d4500a866e65ba2a574b3d1d8d39cd49b3628020f71e4a9ed91e"
+      "bytes": 18125,
+      "sha256": "dd31b3986f214d7e12816171c27786101a048610fea873fcf00d57fe213a130b"
     },
     {
       "path": "crates/lua-box/src/lib.rs",
@@ -37386,8 +37386,8 @@
     {
       "path": ".github/workflows/lua-box-check.yml",
       "mode": "100644",
-      "bytes": 1613,
-      "sha256": "428dc78f31b983486ee7325b7b2fde4ad7328e5ad6dba4cd303804bb4eeb1a5a",
+      "bytes": 1644,
+      "sha256": "77408333ea913571b9479f5e7fd72b29316565f926051e79844d02cb1bb2db0e",
       "reason": "private-control-or-generated"
     },
     {
