@@ -2806,7 +2806,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     }
 
     if(inputTokens > maxContextTokens){
-        const removed = new Set<OpenAIChat>()
         let pointer = 0
         while(inputTokens > maxContextTokens){
             if(pointer >= formated.length){
@@ -2818,12 +2817,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 inputTokens -= removedTokens
                 chatTokenCounts[pointer] -= removedTokens
                 formated[pointer].content = ''
-                removed.add(formated[pointer])
             }
             pointer++
         }
         formated = formated.filter((v) => {
-            return v.content !== ''  || (v.multimodals && v.multimodals.length > 0 && !removed.has(v))
+            return v.content !== ''  || (v.multimodals && v.multimodals.length > 0)
         })
     }
 

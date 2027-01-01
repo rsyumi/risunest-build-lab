@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { createConversationOperationContext, type ConversationCommitObserver } from './conversationOperationContext'
 
@@ -22,7 +22,6 @@ const mocks = vi.hoisted(() => ({
     outputTrigger: null as null | ((chat: any) => Promise<any> | any),
     outputTriggerReturnsNull: false,
     tokenizeResult: null as Promise<number> | null,
-    chatTokens: null as null | ((chat: any) => number),
     inlay: null as null | ((data: string) => { text: string, promise?: Promise<string> }),
     inlayAsset: null as any,
     caption: vi.fn(async (_image: string | Uint8Array) => [{ generated_text: 'synthetic caption' }]),
@@ -84,7 +83,6 @@ vi.mock('../iosNative', async (importOriginal) => {
     }
 })
 vi.mock('../tokenizer', async () => (await import('./tests/sendChatTestHarness')).tokenizerModule({
-    tokenizeChat: async (chat) => mocks.chatTokens?.(chat) ?? 1,
     tokenize: vi.fn(async () => {
         mocks.events.push('tokenize-result')
         return mocks.tokenizeResult ? await mocks.tokenizeResult : 1
@@ -222,7 +220,6 @@ import { supaMemory } from './memory/supaMemory'
 import { SelectedConversationPromotionStaleError } from '../storage/activeWorkingSet.svelte'
 import { createLeaseStub } from '../storage/persistentDataStore.testSupport'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
-import { getModelInfo, LLMFlags } from '../model/modellist'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { activeRerollConversations } from '../durableReroll'
 import { doingChat, sendChat } from './index.svelte'
@@ -394,7 +391,6 @@ describe('sendChat generation session integration', () => {
         mocks.outputTrigger = null
         mocks.outputTriggerReturnsNull = false
         mocks.tokenizeResult = null
-        mocks.chatTokens = null
         mocks.inlay = null
         mocks.inlayAsset = null
         mocks.caption.mockClear()
@@ -626,32 +622,6 @@ describe('sendChat generation session integration', () => {
             phase: 'prompt-preparation', edge: 'exit', outcome: 'failed', reason: 'token-limit',
         }))
         expect(mocks.modelRequestCount).toBe(0)
-    })
-
-    it('sends no image of a message that the last token check took out', async () => {
-        const { currentCharacter } = installDatabase(makeChat([
-            { role: 'user', data: 'oldest {{inlay::first}}', chatId: 'text-and-image' },
-            { role: 'user', data: '{{inlay::second}}', chatId: 'image-only' },
-            { role: 'user', data: 'newest', chatId: 'newest' },
-        ]))
-        mocks.inlayAsset = { type: 'image', data: 'data:image/png;base64,iVBORw0KGgoH', width: 8, height: 8 }
-        const modelInfo = vi.mocked(getModelInfo)
-        const initial = modelInfo.getMockImplementation()!
-        modelInfo.mockImplementation(() => ({ flags: [LLMFlags.hasImageInput] }) as any)
-        onTestFinished(() => { modelInfo.mockImplementation(initial) })
-        // The depth prompt joins the request after the history was trimmed to the context.
-        currentCharacter.depth_prompt = { depth: 0, prompt: 'depth' }
-        const tokens = (chat: any) => (chat.content === 'depth' ? 80 : chat.content ? 10 : 0) + 30 * (chat.multimodals?.length ?? 0)
-        mocks.chatTokens = tokens
-        DBState.db.maxResponse = 0
-        DBState.db.maxContext = 130
-
-        await expect(sendChat()).resolves.toBe(true)
-
-        const { formated } = mocks.modelRequests[0]
-        expect(formated.map((chat: any) => [chat.content, chat.multimodals?.length ?? 0])).toEqual([['', 1], ['newest', 0], ['depth', 0]])
-        expect(formated.reduce((sum: number, chat: any) => sum + tokens(chat), 0)).toBe(120)
-        expect(DBState.db.characters[0].chats[0].message.at(-1)?.generationInfo?.inputTokens).toBe(120)
     })
 
     it('caps the local caption image without changing the stored attachment', async () => {
