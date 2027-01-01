@@ -2102,7 +2102,7 @@ fn entry(mode: &str) -> Entry<'_> {
 /// What one engine may hold. `getFullChat` passes the longest history a send loads, which the script decodes, through it.
 /// A host argument counts eight bytes for each of its own, so `setFullChat` can write as much JSON back as a budget admits.
 /// TypeScript has no such bound but the page's memory.
-pub(crate) const LIMITS: Limits = Limits { memory_bytes: 256 << 20, source_bytes: 8 << 20,
+pub(crate) const LIMITS: Limits = Limits { memory_bytes: 256 << 20, source_bytes: 8 << 20, instructions_per_slice: 1000,
     values: ValueLimits { depth: 128, nodes: 1 << 22, utf8_bytes: 512 << 20 } };
 
 /// `functionTimeout` of each deadline class.

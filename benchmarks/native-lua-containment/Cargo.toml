@@ -12,9 +12,6 @@ mlua = { version = "=0.12.2", features = ["lua54", "vendored", "serde"] }
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
 
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
-
 [profile.release]
 lto = "thin"
 
