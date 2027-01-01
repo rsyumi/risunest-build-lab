@@ -1,7 +1,7 @@
 use super::access::{AccessPool, Error, Exposure, FinishMode, Limits as StoreLimits, OwnerPermit, ScriptStoreAccess};
 use super::lua_scalar_adapter::{HandlerResult, Outcome, Permissions, Progress, ScalarAdapter};
 use crate::persistent_store::{script_access::Target, CheckpointMode, ConversationMutation, PersistentStore, WorkingSetCommit};
-use risunest_lua_engine::{Cancellation, Limits, Scalar};
+use risunest_native_lua_experimental::{Cancellation, Limits, Scalar};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 

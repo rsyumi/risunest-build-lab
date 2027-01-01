@@ -2,7 +2,7 @@ use super::access::{AccessPool, Error, Exposure, FinishMode, Limits as StoreLimi
     ScriptStoreAccess, SegmentStatus};
 use super::lua_scalar_adapter::{HandlerResult, Outcome, Permissions, Progress, ScalarAdapter};
 use crate::persistent_store::{lww, script_access::Target, CheckpointMode, ConversationMutation, PersistentStore, WorkingSetCommit};
-use risunest_lua_engine::{Cancellation, Limits, Scalar, Terminal, ValueLimits};
+use risunest_native_lua_experimental::{Cancellation, Limits, Scalar, Terminal, ValueLimits};
 use serde_json::{json, Value};
 use std::{cell::RefCell, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};

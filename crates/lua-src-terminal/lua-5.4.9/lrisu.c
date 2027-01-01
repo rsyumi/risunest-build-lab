@@ -24,6 +24,7 @@ LUA_API void lua_risu_disarm (lua_State *L) {
 LUA_API void lua_risu_retire (lua_State *L, int reason) {
   global_State *g = G(L);
   if (!g->risu_reason) g->risu_reason = reason;
+  g->risu_countdown = 1;
   lua_risu_disarm(L);
 }
 
@@ -35,19 +36,26 @@ LUA_API int lua_risu_reason (lua_State *L) {
   return G(L)->risu_reason;
 }
 
-LUA_API void lua_risu_checkpoint (lua_State *L) {
+/* The countdown of a checkpoint has run out. */
+void luaR_due (lua_State *L) {
   global_State *g = G(L);
-  if (g->risu_reason) luaD_throw(L, LUA_ERRTERMINAL);
-  if (g->risu_poll != NULL && --g->risu_countdown == 0) {
-    int reason;
-    g->risu_countdown = 1024;
-    reason = g->risu_poll(g->risu_context);
+  if (g->risu_reason) {
+    g->risu_countdown = 1;
+    luaD_throw(L, LUA_ERRTERMINAL);
+  }
+  g->risu_countdown = 1024;
+  if (g->risu_poll != NULL) {
+    int reason = g->risu_poll(g->risu_context);
     /* The Rust callback has returned before any longjmp. */
     if (reason) {
       lua_risu_retire(L, reason);
       luaD_throw(L, LUA_ERRTERMINAL);
     }
   }
+}
+
+LUA_API void (lua_risu_checkpoint) (lua_State *L) {
+  luaR_checkpoint(L);
 }
 
 LUA_API void lua_risu_pollnow (lua_State *L) {
@@ -66,7 +74,8 @@ int luaR_checkc (lua_State *L, StkId func, lua_CFunction f) {
     g->risu_permit_ud = NULL;
     return 1;
   }
-  lua_risu_pollnow(L);
+  /* 'precallC' and 'finishCcall' poll when the function has returned. */
+  lua_risu_checkpoint(L);
   return 0;
 }
 

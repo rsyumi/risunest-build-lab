@@ -1,7 +1,17 @@
 //! Fresh Lua values for the built-in history decoder. Host projections stream borrowed fields here.
-use super::value_input::{limit, Input};
+use super::value_input::Input;
 use mlua::{Lua, Table, Value};
-use risunest_lua_engine::{HistoryEvent, HistorySink};
+
+pub enum HistoryEvent<'a> {
+    Null, Boolean(bool), Number(&'a str), Text(&'a str), Key(&'a str), Array(usize), Object, End, Checkpoint,
+}
+
+pub trait HistorySink {
+    fn direct(&self) -> bool;
+
+    /// On failure the host stops projecting. The runtime owns and propagates the original Lua error.
+    fn emit(&mut self, event: HistoryEvent<'_>) -> bool;
+}
 
 enum Frame { Array(Table, usize), Object(Table, Option<mlua::LuaString>) }
 
@@ -80,19 +90,6 @@ impl HistorySink for Tables<'_, '_> {
 
     fn emit(&mut self, event: HistoryEvent<'_>) -> bool {
         if self.error.is_none() { self.error = self.write(event).err(); }
-        self.error.is_none()
-    }
-
-    fn text(&mut self, text: &str) -> bool {
-        if self.error.is_none() {
-            let value = if self.direct { Err(mlua::Error::runtime("history text in place of tables")) }
-                else if text.len() > self.conversion.max_text() { Err(limit("values output byte limit exceeded")) }
-                else { self.lua.create_string(text) };
-            match value {
-                Ok(text) => self.result = Some(Value::String(text)),
-                Err(error) => self.error = Some(error),
-            }
-        }
         self.error.is_none()
     }
 }

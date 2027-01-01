@@ -2,16 +2,15 @@ use super::access::{HistorySelection, NumberArgument};
 use super::lua_view::{Assigned, Conversation};
 use super::lua_values::HistoryOutput;
 use risunest_ir::{Budget, Charge, Value};
-use risunest_lua_engine::{Function, Held, HistoryReader, HistoryReturn, Limits, NumberArgument as InputNumber, PreparedHistory, Scalar, ScalarReturn};
+use risunest_native_lua_experimental::{HistoryReader, PreparedHistory, NumberArgument as InputNumber};
+use risunest_native_lua_experimental::{Limits, LuaResult, Runtime, Scalar, ScalarReturn};
 use std::{borrow::Cow, cell::RefCell, rc::Rc};
 #[cfg(test)]
 use super::{access::{Error as AccessError, ScriptStoreAccess}, lua_view::StoreSource};
 #[cfg(test)]
 use crate::persistent_store::PersistentStore;
 #[cfg(test)]
-use risunest_lua_engine::{diagnostic, Cancellation, Terminal};
-#[cfg(test)]
-use risunest_native_lua_experimental::{Runtime, Step};
+use risunest_native_lua_experimental::{diagnostic, Cancellation, Step, Terminal};
 #[cfg(test)]
 use std::{sync::atomic::{AtomicU64, Ordering}, time::Duration};
 
@@ -36,19 +35,9 @@ impl Permissions {
 #[derive(Clone)]
 pub(super) struct Binding {
     pub source: Rc<dyn Conversation>,
-    /// None while the top-level code runs, which may do nothing that needs a key.
-    pub key: Option<String>,
+    pub key: String,
     pub permissions: Permissions,
     pub budget: Budget,
-}
-
-impl Binding {
-    /// Whether a call gives the access key of this run.
-    pub(super) fn is_key(&self, given: &[u8]) -> bool { self.key.as_ref().is_some_and(|key| key.as_bytes() == given) }
-
-    pub(super) fn is_key_argument(&self, given: Option<&Scalar>) -> bool {
-        matches!(given, Some(Scalar::String(given)) if self.is_key(given.as_bytes()))
-    }
 }
 
 fn text(args: &[Scalar], index: usize) -> Result<&str, String> {
@@ -77,12 +66,7 @@ pub(super) struct ScalarOutput {
     pub utf8: Option<Charge>,
 }
 
-impl From<ScalarOutput> for Held<ScalarReturn> {
-    fn from(output: ScalarOutput) -> Self {
-        let ScalarOutput { value, ir, utf8 } = output;
-        Self { value, lease: (ir.is_some() || utf8.is_some()).then(|| Box::new((ir, utf8)) as _) }
-    }
-}
+impl AsRef<ScalarReturn> for ScalarOutput { fn as_ref(&self) -> &ScalarReturn { &self.value } }
 
 pub(super) fn host(binding: &Rc<RefCell<Option<Binding>>>, name: &str, args: Vec<Scalar>, max_bytes: usize, values_profile: bool) -> Result<ScalarOutput, String> {
     let mut ir = None;
@@ -92,7 +76,8 @@ pub(super) fn host(binding: &Rc<RefCell<Option<Binding>>>, name: &str, args: Vec
         .as_ref().cloned().ok_or("Lua invocation ended")?;
     let writes_message = matches!(name, "setChat" | "setChatRole");
     let writes = writes_message || matches!(name, "setChatVar" | "setChatVarChanged");
-    if writes && (!current.is_key_argument(args.first()) || (writes_message && !current.permissions.safe())) {
+    if writes && (!matches!(args.first(), Some(Scalar::String(key)) if key == &current.key)
+        || (writes_message && !current.permissions.safe())) {
         return Ok(ScalarReturn::NoValues);
     }
     let source = &current.source;
@@ -152,18 +137,31 @@ pub(super) fn host(binding: &Rc<RefCell<Option<Binding>>>, name: &str, args: Vec
 /// The host functions `host` serves.
 pub(super) const SCALAR_API: [&str; 8] = ["getChatVar", "setChatVar", "setChatVarChanged", "getChatLength", "getChatData", "getChatRole", "setChat", "setChatRole"];
 
-/// The functions `host` serves, with `scalar` behind them, and the three history readers on `binding`.
-pub(super) fn values_api<R: Into<Held<ScalarReturn>>>(binding: &Rc<RefCell<Option<Binding>>>, limits: Limits,
-    scalar: impl Fn(&str, Vec<Scalar>) -> Result<R, String> + Clone + 'static) -> Vec<(&'static str, Function)> {
-    let scalars = SCALAR_API.into_iter().map(|name| {
-        let scalar = scalar.clone();
-        (name, Function::scalars(move |args| scalar(name, args).map(Into::into)))
-    });
-    let readers = [("getChatMain", HistoryReader::One), ("getRecentChatsMain", HistoryReader::Recent), ("getFullChatMain", HistoryReader::Full)];
-    scalars.chain(readers.into_iter().map(|(name, reader)| {
-        let binding = binding.clone();
-        (name, Function::history(reader, move |prepared, sink| {
-            let current = binding.try_borrow().map_err(|_| "Lua host binding is busy")?
+type ReserveValues=Rc<dyn Fn(usize)->Result<Box<dyn std::any::Any>,String>>;
+
+#[cfg(test)]
+pub(super) fn register_values_api<R: AsRef<ScalarReturn> + 'static>(runtime: &mut Runtime, binding: &Rc<RefCell<Option<Binding>>>, limits: Limits,
+    scalar: impl Fn(&str, Vec<Scalar>) -> Result<R, String> + Clone + 'static) -> LuaResult<()> {
+    register_budgeted_values_api(runtime,binding,limits,scalar,Rc::new(|_|Ok(Box::new(()))))
+}
+
+/// Registers `SCALAR_API` with `scalar` on the values profile, and the three history readers on `binding`.
+pub(super) fn register_budgeted_values_api<R: AsRef<ScalarReturn> + 'static>(runtime:&mut Runtime,binding:&Rc<RefCell<Option<Binding>>>,limits:Limits,
+    scalar:impl Fn(&str,Vec<Scalar>)->Result<R,String>+Clone+'static,reserve:ReserveValues)->LuaResult<()> {
+    for name in SCALAR_API { runtime.register_values_scalar_owned(name, scalar.clone())?; }
+    for (name, direct, reader) in [
+        ("getChatMain", "__chatValue", HistoryReader::One),
+        ("getRecentChatsMain", "__recentValues", HistoryReader::Recent),
+        ("getFullChatMain", "__fullValues", HistoryReader::Full),
+    ] {
+        let fence = binding.clone();
+        let host_binding = binding.clone();
+        let reserve=reserve.clone();
+        runtime.register_history_views((name, direct), reader, move || {
+            let active = fence.try_borrow().map_err(|_| "Lua host binding is busy")?;
+            Ok(active.as_ref().ok_or("Lua invocation ended")?.key.clone())
+        }, move |prepared, sink| {
+            let current = host_binding.try_borrow().map_err(|_| "Lua host binding is busy")?
                 .as_ref().cloned().ok_or("Lua invocation ended")?;
             let number = |value| match value { InputNumber::Value(value) => NumberArgument::Value(value), InputNumber::Invalid => NumberArgument::Invalid };
             let selection = match prepared {
@@ -171,17 +169,10 @@ pub(super) fn values_api<R: Into<Held<ScalarReturn>>>(binding: &Rc<RefCell<Optio
                 PreparedHistory::Recent(value) => HistorySelection::Recent(number(value)),
                 PreparedHistory::Full => HistorySelection::FullExposed,
             };
-            let output = HistoryOutput { full: reader == HistoryReader::Full, limits: limits.values, sink: Some(&mut *sink) };
-            match current.source.history(selection, output) {
-                Ok(Some(text)) => { sink.text(text.as_ref()); }
-                Ok(None) => {}
-                // These labels come from the host alone, after the arguments were read.
-                Err(error) if matches!(error.as_str(), "lua-host-limit" | "lua-history-read") => return Ok(HistoryReturn::Unsupported(error)),
-                Err(error) => return Err(error),
-            }
-            Ok(HistoryReturn::Written)
-        }))
-    })).collect()
+            current.source.history(selection, HistoryOutput { full: reader == HistoryReader::Full, limits: limits.values, sink: Some(sink) })
+        },move |bytes|reserve(bytes))?;
+    }
+    runtime.install_history_views()
 }
 
 #[cfg(test)]
@@ -248,14 +239,12 @@ impl ScalarAdapter {
         let binding = Rc::new(RefCell::new(None));
         if values_profile {
             let host_binding = binding.clone();
-            for (name, function) in values_api(&binding, limits, move |name, args| host(&host_binding, name, args, limits.values.utf8_bytes, true)) {
-                runtime.register(name, function).map_err(|error| diagnostic(&error))?;
-            }
-            runtime.install_history_views().map_err(|error| diagnostic(&error))?;
+            register_values_api(&mut runtime, &binding, limits, move |name, args| host(&host_binding, name, args, limits.values.utf8_bytes, true))
+                .map_err(|error| diagnostic(&error))?;
         } else {
             for name in SCALAR_API {
                 let binding = binding.clone();
-                runtime.register_scalar(name, move |args| host(&binding, name, args, limits.values.utf8_bytes, false).map(Into::into))
+                runtime.register_scalar_owned(name, move |name, args| host(&binding, name, args, limits.values.utf8_bytes, false))
                     .map_err(|error| diagnostic(&error))?;
             }
         }
@@ -287,7 +276,7 @@ impl ScalarAdapter {
         self.sequence = sequence;
         self.caller_aborted = false;
         self.source = Some(source.clone());
-        *self.binding.borrow_mut() = Some(Binding { source, key: Some(key.clone()), permissions, budget });
+        *self.binding.borrow_mut() = Some(Binding { source, key: key.clone(), permissions, budget });
         let Some(runtime) = self.runtime.as_mut() else { return Ok(Progress::Finished(self.finish(HandlerResult::Disposed))) };
         let started = if self.values_profile { runtime.start_values_call(handler, &[Scalar::String(key)], self.emergency_duration, emergency) }
             else { runtime.start_scalar_call(handler, &[Scalar::String(key)], self.emergency_duration, emergency) };

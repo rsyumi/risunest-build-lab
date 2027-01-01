@@ -1,20 +1,19 @@
 //! The Lua host behind `HostRequest::Lua`: the edit listeners `runLuaEditTriggerBatch` runs and the `triggerlua` calls
 //! `runScripted` makes (`src/ts/process/scriptings.ts`), on the main-thread Wasmoon engine profile.
 use super::access::FullMessage;
-use super::lua_engines;
 use super::lua_model_call::{self, Arguments, ModelCall};
-use super::lua_scalar_adapter::{host, values_api, Binding, Permissions, ScalarOutput};
+use super::lua_scalar_adapter::{host, register_budgeted_values_api, Binding, Permissions, ScalarOutput};
 use super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::lua_view::{Assigned, Conversation, ConversationSnapshot, Overlay, PersonaProcessor, persona_field, author_note, record_value, with_records, property, ir_value, variable_input};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, ScriptMode, TriggerMode};
 use risunest_ir::writes::Places;
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
-use risunest_lua_engine::{self as lua, diagnostic, js_string_units, AsyncText, Cancellation, Function, GateArgument, Gated, HostValue, Interaction, InteractionReply, Limits, MemoryBudget, Outcome, Runtime,
-    Scalar, ScalarReturn, Services, Setup, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Wait};
+use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, HostValue, Interaction, InteractionReply, Limits, LuaError, LuaResult, MemoryBudget, Runtime,
+    Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, rc::Rc,
-    sync::{mpsc, Arc}, time::{Duration, Instant}};
+use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
+    sync::{atomic::AtomicBool, mpsc, Arc}, time::{Duration, Instant}};
 #[cfg(test)]
 use super::{access::ScriptStoreAccess, lua_view::StoreSource};
 #[cfg(test)]
@@ -83,17 +82,13 @@ impl ScriptNotice {
         }
     }
 }
-/// The engine broke, or said what it could not know. Only its script ends.
-const FAULT: &str = "lua-engine-fault";
+/// A runtime step no host request expects, such as a `hostAwait` suspension.
+const UNEXPECTED: &str = "lua-unexpected-step";
 /// A test-only host function whose call panics, to exercise panic containment.
 #[cfg(test)]
 pub(super) const TEST_PANIC: &str = "risunestTestPanic";
-/// A test-only host function after which the next wait panics, where no Lua call stands between the engine and its caller.
 #[cfg(test)]
 pub(super) const TEST_UNWIND: &str = "risunestTestUnwind";
-/// A test-only host function that returns the access key of the run.
-#[cfg(test)]
-pub(super) const TEST_KEY: &str = "risunestTestKey";
 #[cfg(test)]
 pub(super) const TEST_BUDGET_REMAINING:&str="risunestTestBudgetRemaining";
 /// A test-only host function, `TEST_HOLD(name)`, that holds the running call on the hold `test_hold` registered under
@@ -627,11 +622,6 @@ pub(crate) struct NestedCall {
 pub(crate) const CALL_QUEUE: usize = 256;
 /// A script that keeps starting calls without awaiting them must end. No handler has this many results to use.
 const MAX_PROMISES: usize = 1 << 16;
-/// Nothing waits for a notice, so only their number keeps a loop of them from filling the owner's memory. No script shows a
-/// person this many.
-const MAX_NOTICES: usize = 1 << 12;
-/// A message index is a whole number. A longer text names no message.
-const MAX_INDEX_TEXT: usize = 32;
 pub(crate) type HostCalls = mpsc::SyncSender<NestedCall>;
 
 /// How often a wait for the owner looks for a hard stop of the send or a shutdown.
@@ -653,9 +643,6 @@ struct Bridge {
     source: Option<Rc<dyn Conversation>>,
     /// Why this host ended the script during a call that can only report a cancellation.
     stopped: Cell<Option<&'static str>>,
-    /// This host ended the script because nobody waits for it any more.
-    cancelled: Cell<bool>,
-    notices: usize,
 }
 
 struct OutputWrites {
@@ -683,21 +670,13 @@ pub(super) struct OwnerCalls {
 fn bridge(calls: &Option<OwnerCalls>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
     calls.clone().map(|OwnerCalls { calls, interactions, reread }| Bridge {
         calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
-        reread, source: None, stopped: Cell::new(None), cancelled: Cell::new(false), notices: 0,
+        reread, source: None, stopped: Cell::new(None),
     })
 }
 
 /// A message inside the chat could not be read, so the current call ends the script.
 fn unread(bridge: &Rc<RefCell<Option<Bridge>>>) {
     if let Some(current) = bridge.borrow().as_ref() { current.stopped.set(Some("lua-history-read")); }
-}
-
-/// Notes what this host is about to tell the engine, which could say it on its own as well.
-fn noted<T: PartialEq>(bridge: &Rc<RefCell<Option<Bridge>>>, answer: T, cancelled: &T) -> T {
-    if answer == *cancelled {
-        if let Ok(bridge) = bridge.try_borrow() { if let Some(current) = bridge.as_ref() { current.cancelled.set(true); } }
-    }
-    answer
 }
 
 /// The owner's answer to `call`, which the Lua thread waits for; a hard stop of the send, a shutdown or an owner that
@@ -739,7 +718,7 @@ pub(super) fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrE
 fn redraw(bridge: &Rc<RefCell<Option<Bridge>>>, name: &str, arguments: &[GateArgument]) -> Gated {
     let row = (name == "reloadChat").then(|| match arguments.get(1) {
         Some(GateArgument::Number(index)) if index.fract() == 0.0 && index.abs() < 9e15 => serde_json::json!(*index as i64),
-        Some(GateArgument::String(bytes)) if bytes.len() <= MAX_INDEX_TEXT => String::from_utf8_lossy(bytes).into_owned().into(),
+        Some(GateArgument::String(bytes)) => String::from_utf8_lossy(bytes).into_owned().into(),
         _ => serde_json::Value::Null,
     });
     // No message is known by another index.
@@ -820,8 +799,7 @@ impl Bridge {
         if self.shutdown.is_cancelled() { return Ok(Interaction::Cancelled); }
         self.budget.check()?;
         let notice = matches!(name, "alertNormal" | "alertError");
-        self.notices += usize::from(notice);
-        if self.pending.len() >= MAX_PROMISES || self.notices > MAX_NOTICES { return Ok(Interaction::Limit); }
+        if self.pending.len() >= MAX_PROMISES { return Ok(Interaction::Limit); }
         let text = |arg: &GateArgument| host_text(arg, &self.budget);
         let message = || text(&args[1]).map(Value::Text);
         let call = match name {
@@ -927,7 +905,7 @@ impl Bridge {
                 }
                 HostAnswer::Tokens(count) => InteractionReply::Integer(id, i64::from(count)),
                 HostAnswer::ModelObject { success, result } =>
-                    InteractionReply::Value(id, HostValue::Fields(vec![("success".into(), HostValue::Boolean(success)), ("result".into(), result)])),
+                    InteractionReply::Value(id, HostValue::Fields(vec![("success", HostValue::Boolean(success)), ("result", result)])),
                 HostAnswer::SimilarityError(message) | HostAnswer::TokensError(message) | HostAnswer::ModelError(message) =>
                     InteractionReply::Error(id, units(&message)),
                 HostAnswer::Page(HostReply::Failed { message }) | HostAnswer::Similarity(HostReply::Failed { message }) =>
@@ -1098,13 +1076,14 @@ fn image_call(args: &[GateArgument], options: &VariableValue, bridge: &Rc<RefCel
 
 /// `setTimeout(resolve, time)`'s WebIDL `long` timeout: ToNumber, then ToInt32, and 0 for a negative value. A table, a
 /// function or a userdata counts as 0.
-fn sleep_timeout(time: Option<&GateArgument>, budget: &Budget) -> Duration {
+fn sleep_timeout(time: Option<&GateArgument>) -> Duration {
     let number = match time {
         None | Some(GateArgument::Nil | GateArgument::Other) => 0.0,
         Some(GateArgument::Boolean(value)) => f64::from(u8::from(*value)),
         Some(GateArgument::Number(value)) => *value,
-        Some(GateArgument::String(bytes)) => Text::from_units(&js_string_units(bytes), budget)
-            .and_then(|text| risunest_ir::num::to_number(&text, budget)).unwrap_or(f64::NAN),
+        Some(GateArgument::String(bytes)) => Budget::new(ir_limits(), Arc::new(AtomicBool::new(false))).ok()
+            .and_then(|budget| risunest_ir::num::to_number(&Text::from_units(&js_string_units(bytes), &budget).ok()?, &budget).ok())
+            .unwrap_or(f64::NAN),
     };
     Duration::from_millis(u64::try_from(risunest_ir::num::to_int32(number)).unwrap_or(0))
 }
@@ -1115,17 +1094,18 @@ pub(super) fn ir_limits() -> IrLimits {
 
 /// `logMain`'s `JSON.parse(String(argument))`: served when it returns, and raised when it throws, as it does for a table
 /// or a function. Text too long to read is taken as it is.
-fn log_gate(arguments: &[GateArgument], budget: &Budget) -> Gated {
+fn log_gate(arguments: &[GateArgument]) -> Gated {
     const SYNTAX: &str = "SyntaxError: logMain argument is not valid JSON";
     let units = match arguments.first() {
         // A Lua nil reaches JS as null; no argument is `undefined`, which `JSON.parse` throws on.
         Some(GateArgument::Nil | GateArgument::Boolean(_)) => return Gated::Refused,
-        Some(GateArgument::Number(value)) => return if value.is_finite() { Gated::Refused } else { Gated::Raised(SYNTAX.into()) },
-        None | Some(GateArgument::Other) => return Gated::Raised(SYNTAX.into()),
+        Some(GateArgument::Number(value)) => return if value.is_finite() { Gated::Refused } else { Gated::Raised(SYNTAX) },
+        None | Some(GateArgument::Other) => return Gated::Raised(SYNTAX),
         Some(GateArgument::String(bytes)) => js_string_units(bytes),
     };
-    match Text::from_units(&units, budget).and_then(|text| json::parse_json_text(&text, budget).map(drop)) {
-        Err(IrError::Syntax { .. }) => Gated::Raised(SYNTAX.into()),
+    let Ok(budget) = Budget::new(ir_limits(), Arc::new(AtomicBool::new(false))) else { return Gated::Refused };
+    match Text::from_units(&units, &budget).and_then(|text| json::parse_json_text(&text, &budget).map(drop)) {
+        Err(IrError::Syntax { .. }) => Gated::Raised(SYNTAX),
         _ => Gated::Refused,
     }
 }
@@ -1136,7 +1116,7 @@ fn holds_key(binding: &Rc<RefCell<Option<Binding>>>, arguments: &[GateArgument],
     let Ok(current) = binding.try_borrow() else { return false };
     current.as_ref().is_some_and(|current| {
         let held = if low_level { current.permissions == Permissions::LowLevel } else { current.permissions.safe() };
-        held && matches!(arguments.first(), Some(GateArgument::String(id)) if current.is_key(id))
+        held && matches!(arguments.first(), Some(GateArgument::String(id)) if id == current.key.as_bytes())
     })
 }
 
@@ -1150,19 +1130,19 @@ fn call_error(name: &str, error: &str) -> Result<String, String> {
 }
 
 /// A text a script gives: nothing is empty text, and a number or a boolean is stored as JS writes it.
-fn given_text(name: &str, what: &str, value: Option<&Scalar>, budget: &Budget) -> Result<String, String> {
+fn given_text(name: &str, what: &str, value: Option<&Scalar>) -> Result<String, String> {
     Ok(match value {
         None | Some(Scalar::Nil) => String::new(),
         Some(Scalar::String(value)) => value.clone(),
         Some(Scalar::Boolean(value)) => value.to_string(),
-        Some(Scalar::Number(value)) => number_text(*value, budget)?,
+        Some(Scalar::Number(value)) => number_text(*value),
         Some(Scalar::Other) => return Err(format!("lua-script-error:{name}: {what} must be text")),
     })
 }
 
-fn number_text(value: f64, budget: &Budget) -> Result<String, String> {
-    let text = risunest_ir::num::number_to_text(value, budget).map_err(|error| format!("ir: {error:?}"))?;
-    Ok(text.as_unicode().map(str::to_owned).unwrap_or_default())
+fn number_text(value: f64) -> String {
+    Budget::new(ir_limits(), Default::default()).ok()
+        .and_then(|budget| risunest_ir::num::number_to_text(value, &budget).ok()?.as_unicode().map(str::to_owned)).unwrap_or_default()
 }
 
 // TS order: the access key check, then the arguments.
@@ -1173,20 +1153,18 @@ fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>,
     let result = (|| -> Result<ScalarReturn, String> {
     let unsupported = |kind: &str| Ok(ScalarReturn::Unsupported(format!("lua-host-{kind}:{name}")));
     let failed = |error: String| call_error(name, &error).map(ScalarReturn::Unsupported);
-    let (holds_key, safe, budget) = {
+    let (holds_key, safe) = {
         let current = binding.try_borrow().map_err(|_| "Lua host binding is busy")?;
         let current = current.as_ref().ok_or("Lua invocation ended")?;
-        (current.is_key_argument(args.first()), current.permissions.safe(), current.budget.clone())
+        (matches!(args.first(), Some(Scalar::String(id)) if *id == current.key), current.permissions.safe())
     };
     if matches!(name, "setChat" | "setChatRole") && !(holds_key && safe) {
         return Ok(ScalarReturn::NoValues);
     }
     if matches!(name, "getChatData" | "getChatRole" | "setChat" | "setChatRole") {
-        let index = match numeric(args.get(1), &budget) { Ok(index) => Scalar::Number(index), Err(error) => return failed(error) };
+        let index = Scalar::Number(numeric(args.get(1)));
         match args.get_mut(1) { Some(given) => *given = index, None => { args.resize(1, Scalar::Nil); args.push(index); } }
     }
-    // Read as a number above.
-    let message_index = |args: &[Scalar]| match args.get(1) { Some(Scalar::Number(index)) => *index, _ => f64::NAN };
     let argument = |args: &[Scalar], index: usize| match args.get(index) { Some(Scalar::String(value)) => Some(value.clone()), _ => None };
     let text = |index: usize| argument(&args, index);
     let edit = match name {
@@ -1197,6 +1175,7 @@ fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>,
             Some(key) => {
                 let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
                 let value = Assigned::argument(args.get(2));
+                let budget = journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?.borrow().budget.clone();
                 let raw_key = match super::lua_variables::string_key(&key, &budget) {
                     Ok(key) => key, Err(_) => return Ok(ScalarReturn::Unsupported("lua-host-limit".into())),
                 };
@@ -1214,12 +1193,12 @@ fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>,
             None => return unsupported("args"),
         },
         "setChat" => {
-            let data = match given_text(name, "the message", args.get(2), &budget) { Ok(data) => data, Err(error) => return failed(error) };
+            let data = given_text(name, "the message", args.get(2))?;
             args.truncate(2);
             args.push(Scalar::String(data.clone()));
-            Some(Edit::MessageData { index: message_index(&args), data })
+            Some(Edit::MessageData { index: numeric(args.get(1)), data })
         }
-        "setChatRole" => Some(Edit::MessageRole { index: message_index(&args), role: if text(2).as_deref() == Some("user") { "user" } else { "char" } }),
+        "setChatRole" => Some(Edit::MessageRole { index: numeric(args.get(1)), role: if text(2).as_deref() == Some("user") { "user" } else { "char" } }),
         "cutChat" | "addChat" | "removeChat" | "insertChat" | "setFullChatMain" if !(holds_key && safe) => return Ok(ScalarReturn::NoValues),
         "cutChat" | "addChat" | "removeChat" | "insertChat" | "setFullChatMain" => return restructure(binding, edits, journal, name, &args),
         _ => None,
@@ -1283,10 +1262,6 @@ pub(super) fn storage_key(argument:&VariableValue,budget:&Budget)->Result<Text,S
     builder.text.finish().map_err(|error|format!("ir: {error:?}"))
 }
 
-fn holds_value_key(current: &Binding, args: &[VariableValue]) -> bool {
-    current.is_key_argument(args.first().and_then(VariableValue::as_scalar).as_ref())
-}
-
 fn variable_error(name: &str, error: String) -> Result<VariableReturn, String> {
     call_error(name, &error).map(VariableReturn::Unsupported)
 }
@@ -1294,7 +1269,7 @@ fn variable_error(name: &str, error: String) -> Result<VariableReturn, String> {
 fn serve_variable(binding:&Rc<RefCell<Option<Binding>>>,edits:&Rc<RefCell<Vec<Edit>>>,journal:&ActiveJournal,dropped:&Dropped,
     name:&str,args:Vec<VariableValue>,limits:ValueLimits)->Result<VariableReturn,String> {
     let current=binding.try_borrow().map_err(|_|"Lua host binding is busy")?.as_ref().cloned().ok_or("Lua invocation ended")?;
-    if name!="getChatVar"&&!holds_value_key(&current,&args){return Ok(VariableReturn::NoValues);}
+    if name!="getChatVar"&&!matches!(args.first().and_then(VariableValue::as_scalar),Some(Scalar::String(key)) if key==current.key){return Ok(VariableReturn::NoValues);}
     let undefined = VariableValue::undefined(limits);
     let key = args.get(1).unwrap_or(&undefined);
     if name == "getChatVar" {
@@ -1381,9 +1356,8 @@ fn shown_greeting(source: &dyn Conversation, budget: &Budget) -> Result<Value, S
 
 fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name: &str, args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
-    if matches!(name, "getDescription" | "getBackgroundEmbedding") && !(current.permissions.safe() && holds_value_key(&current, args)) {
-        return Ok(VariableReturn::NoValues);
-    }
+    if matches!(name, "getDescription" | "getBackgroundEmbedding") && (!current.permissions.safe()
+        || !matches!(args.first().and_then(VariableValue::as_scalar), Some(Scalar::String(key)) if key == current.key)) { return Ok(VariableReturn::NoValues); }
     let source = &current.source;
     if matches!(name, "cbs" | "getLoreBooksMain") && !source.has_processor() {
         return Err(format!("lua-script-error:{}", unavailable(name)));
@@ -1410,7 +1384,7 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
             "getLoreBooksMain" => {
                 let search = match args.get(1) {
                     Some(value) => match value.as_scalar() {
-                        Some(Scalar::Number(number)) => Some(utf16(&number_text(number, &budget)?)),
+                        Some(Scalar::Number(number)) => Some(utf16(&number_text(number))),
                         _ => value.text_units().map(<[u16]>::to_vec),
                     },
                     None => None,
@@ -1472,14 +1446,17 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
 fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>, journal: &ActiveJournal, name: &str,
     args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.try_borrow().map_err(|_| "Lua host binding is busy")?.as_ref().cloned().ok_or("Lua invocation ended")?;
-    if !(current.permissions.safe() && holds_value_key(&current, args)) { return Ok(VariableReturn::NoValues); }
+    if !current.permissions.safe()
+        || !matches!(args.first().and_then(VariableValue::as_scalar), Some(Scalar::String(key)) if key == current.key) {
+        return Ok(VariableReturn::NoValues);
+    }
     if !current.source.writes_records() { return Err(format!("lua-script-error:{}", unavailable(name))); }
     let field = RECORD_WRITE_API.iter().find(|(api, _)| *api == name).map(|(_, field)| *field).ok_or("unsupported record write")?;
     (|| -> Result<VariableReturn, String> {
         let budget = journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?.borrow().budget.clone();
         let ir = |error: IrError| format!("ir: {error:?}");
         let (edit, value) = if field == "localLore" {
-            let value = upserted_lore(&*current.source, name, args, &budget)?;
+            let value = upserted_lore(&*current.source, name, args)?;
             let lore = ir_value(&value, &budget)?;
             (Edit::LocalLore { value }, lore)
         } else {
@@ -1541,7 +1518,7 @@ impl ValueVisitor for Properties {
 /// `upsertLocalLoreBook`'s new `localLore`: the chat's entries whose `comment ?? ''` is not `name ?? ''`, then the entry
 /// built from `content` and the `options` its destructuring reads. TypeScript stores a number as it is where the lorebook
 /// expects text, which its next send cannot read, so it becomes text here, and a list of keys the text of its items.
-fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue], budget: &Budget) -> Result<serde_json::Value, String> {
+fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue]) -> Result<serde_json::Value, String> {
     use serde_json::{json, Value as Json};
     let scalar = |value: Option<&VariableValue>| match value {
         None => Scalar::Nil,
@@ -1551,8 +1528,8 @@ fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue], 
             None => value.as_scalar().unwrap_or(Scalar::Other),
         },
     };
-    let comment = given_text(name, "the name", Some(&scalar(args.get(1))), budget)?;
-    let content = given_text(name, "the content", Some(&scalar(args.get(2))), budget)?;
+    let comment = given_text(name, "the name", Some(&scalar(args.get(1))))?;
+    let content = given_text(name, "the content", Some(&scalar(args.get(2))))?;
     let mut properties = Properties::default();
     match args.get(3) {
         Some(value) if value.is_structured() => { value.visit_own_lenient(&mut properties)?; }
@@ -1562,7 +1539,7 @@ fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue], 
     }
     let option = |key: &str| properties.found.iter().find(|(name, _)| String::from_utf16_lossy(name) == key).map(|(_, items)| items.as_slice());
     let string = |key: &str| -> Result<String, String> {
-        let items = option(key).unwrap_or_default().iter().map(|item| given_text(name, key, Some(item), budget));
+        let items = option(key).unwrap_or_default().iter().map(|item| given_text(name, key, Some(item)));
         Ok(items.collect::<Result<Vec<_>, _>>()?.join(","))
     };
     let given = |key: &str, default: Json| match option(key) {
@@ -1588,15 +1565,15 @@ fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue], 
 }
 
 /// `ToNumber` of an argument, or not a number for one that is no scalar.
-fn numeric(value: Option<&Scalar>, budget: &Budget) -> Result<f64, String> {
-    Ok(match value {
+fn numeric(value: Option<&Scalar>) -> f64 {
+    match value {
         None | Some(Scalar::Other) => f64::NAN,
         Some(Scalar::Nil) => 0.0,
         Some(Scalar::Boolean(value)) => f64::from(u8::from(*value)),
         Some(Scalar::Number(value)) => *value,
-        Some(Scalar::String(value)) => Text::from_str(value, budget).and_then(|text| risunest_ir::num::to_number(&text, budget))
-            .map_err(|error| format!("ir: {error:?}"))?,
-    })
+        Some(Scalar::String(value)) => Budget::new(ir_limits(), Default::default()).ok()
+            .and_then(|budget| risunest_ir::num::to_number(&Text::from_str(value, &budget).ok()?, &budget).ok()).unwrap_or(f64::NAN),
+    }
 }
 
 /// `JSON.parse(value)` as `setFullChatMain` maps it: any role but `user` is `char`, and a row without data holds ''.
@@ -1664,17 +1641,16 @@ fn restructure(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Ed
         }
     } else {
         let role = |at: usize| if matches!(args.get(at), Some(Scalar::String(role)) if role == "user") { "user" } else { "char" };
-        let data = |at: usize| given_text(name, "the message", args.get(at), &current.budget);
-        let index = |at: usize| numeric(args.get(at), &current.budget);
+        let data = |at: usize| given_text(name, "the message", args.get(at));
+        let index = numeric(args.get(1));
         // `toHistorySpliceIndex` gives the null back, which edits nothing.
         if matches!(name, "removeChat" | "insertChat") && matches!(args.get(1), Some(Scalar::Nil)) { return Ok(ScalarReturn::NoValues); }
-        let edit = (|| Ok(match name {
-            "cutChat" => Edit::Cut { start: index(1)?, end: if args.len() > 2 { Some(index(2)?) } else { None } },
+        let edit = match name {
+            "cutChat" => Edit::Cut { start: index, end: (args.len() > 2).then(|| numeric(args.get(2))) },
             "addChat" => Edit::Append { role: role(1), data: data(2)?, chat_id: uuid::Uuid::new_v4().to_string() },
-            "removeChat" => Edit::Remove { index: index(1)? },
-            _ => Edit::Insert { index: index(1)?, role: role(2), data: data(3)?, chat_id: uuid::Uuid::new_v4().to_string() },
-        }))();
-        let edit = match edit { Ok(edit) => edit, Err(error) => return failed(error) };
+            "removeChat" => Edit::Remove { index },
+            _ => Edit::Insert { index, role: role(2), data: data(3)?, chat_id: uuid::Uuid::new_v4().to_string() },
+        };
         let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(ScalarReturn::Unsupported(label)) };
         let applied = match &prepared.edit {
             Edit::Cut { start, end } => source.cut(*start, *end),
@@ -1699,6 +1675,7 @@ enum Run {
     Stopped(String),
     Terminal(Terminal),
     Panicked,
+    Unexpected,
 }
 
 /// What the error of a script this host ended says.
@@ -1706,19 +1683,30 @@ fn stopped_message(label: &str) -> String {
     if label == "lua-memory" { return "not enough memory".into(); }
     if label.ends_with("-limit") { return "a value of the script is too large".into(); }
     if label == "lua-history-read" { return "a message of the chat cannot be read".into(); }
-    if label == FAULT { return "the Lua engine crashed while it ran the script".into(); }
     match label.strip_prefix("lua-host:") {
         Some(name) => unavailable(name),
         None => format!("the script cannot go on ({label})"),
     }
 }
 
+fn classify(runtime: &Runtime, step: Step) -> Run {
+    if let Some(label) = runtime.declined() { return Run::Stopped(label); }
+    match step {
+        Step::ListenerComplete(value) => Run::Listener(value),
+        Step::ScalarComplete(value) => Run::Handler(value),
+        Step::IgnoredComplete => Run::Initialized,
+        Step::Failed(error) => Run::Failed(error),
+        Step::Terminal(reason) => Run::Terminal(reason),
+        Step::Suspended | Step::Awaiting(_) | Step::Complete(_) => Run::Unexpected,
+    }
+}
+
 /// The log codes of the chat-variable values an invocation dropped, one per write.
 type Dropped = Rc<RefCell<Vec<&'static str>>>;
 
-/// What the functions of one engine share with its current run, which alone fills it.
-#[derive(Clone, Default)]
-struct Shared {
+/// One engine of the cache: a VM with the whole host surface registered before any card code runs.
+struct Engine {
+    runtime: Runtime,
     binding: Rc<RefCell<Option<Binding>>>,
     edits: Rc<RefCell<Vec<Edit>>>,
     journal: ActiveJournal,
@@ -1732,113 +1720,127 @@ struct Shared {
     #[cfg(test)]
     unwind: Rc<Cell<bool>>,
     #[cfg(test)]
-    held_budget: Rc<RefCell<Option<Charge>>>,
+    held_budget:Rc<RefCell<Option<Charge>>>,
 }
 
-impl Shared {
-    /// The budget of the run, whose stop ends what it pays for.
-    fn budget(&self) -> Option<Budget> { self.binding.try_borrow().ok()?.as_ref().map(|current| current.budget.clone()) }
-
-    /// The whole host surface. An engine may pass any arguments at any time, so a function that needs the access key checks it
-    /// here, whatever the engine asked before.
-    fn functions(&self, limits: Limits) -> Vec<(&'static str, Function)> {
-        let api = {
-            let shared = self.clone();
-            move |name: &str, args: Vec<Scalar>| serve(&shared.binding, &shared.edits, &shared.journal, name, args, limits.values.utf8_bytes)
-        };
-        const VARIABLE_API: [&str; 3] = ["getChatVar", "setChatVar", "setChatVarChanged"];
-        let mut functions = values_api(&self.binding, limits, api.clone());
-        functions.retain(|(name, _)| !VARIABLE_API.contains(name));
-        for name in VARIABLE_API {
-            let shared = self.clone();
-            functions.push((name, Function::values(move |args|
-                serve_variable(&shared.binding, &shared.edits, &shared.journal, &shared.dropped, name, args, limits.values))));
+impl Engine {
+    fn new(limits: Limits, budget: Option<Arc<dyn MemoryBudget>>) -> LuaResult<Self> {
+        let mut runtime = Runtime::with_memory_budget(limits, budget)?;
+        runtime.install_wasmoon_profile(&MODULES)?;
+        runtime.disable_host_await()?;
+        let binding = Rc::new(RefCell::new(None));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let journal: ActiveJournal = Rc::new(RefCell::new(None));
+        let stop = Rc::new(Cell::new(false));
+        let dropped: Dropped = Rc::new(RefCell::new(Vec::new()));
+        let (api_binding, api_edits, api_journal) = (binding.clone(), edits.clone(), journal.clone());
+        let api = move |name: &str, args: Vec<Scalar>| serve(&api_binding, &api_edits, &api_journal, name, args, limits.values.utf8_bytes);
+        let clock = binding.clone();
+        runtime.register_dates(move |read| clock.try_borrow().ok()?.as_ref()?.source.date(read));
+        let quota_journal=journal.clone();
+        let quota:Rc<dyn Fn(usize)->Result<Box<dyn std::any::Any>,String>>=Rc::new(move |bytes| {
+            let current=quota_journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?;
+            let charge=current.borrow().budget.reserve_owned(bytes.saturating_add(std::mem::size_of::<Charge>())).map_err(|_|"lua-host-limit".to_owned())?;
+            Ok(Box::new(charge) as Box<dyn std::any::Any>)
+        });
+        register_budgeted_values_api(&mut runtime, &binding, limits, api.clone(),quota.clone())?;
+        for name in ["getChatVar","setChatVar","setChatVarChanged"].into_iter().chain(RECORD_API) {
+            let (fence_binding,variable_binding,variable_edits,variable_journal,variable_dropped)=
+                (binding.clone(),binding.clone(),edits.clone(),journal.clone(),dropped.clone());
+            let quota=quota.clone();
+            runtime.register_variable_api(name,move || {
+                let current=fence_binding.try_borrow().map_err(|_|"Lua host binding is busy")?;
+                Ok(current.as_ref().ok_or("Lua invocation ended")?.key.clone())
+            },move |name,args| {
+                if RECORD_API.contains(&name){record(&variable_binding,&variable_journal,name,&args,limits.values)}
+                else{serve_variable(&variable_binding,&variable_edits,&variable_journal,&variable_dropped,name,args,limits.values)}
+            },move |bytes| {
+                quota(bytes)
+            })?;
         }
-        for name in RECORD_API {
-            let shared = self.clone();
-            functions.push((name, Function::values(move |args| record(&shared.binding, &shared.journal, name, &args, limits.values))));
-        }
-        for name in EDIT_API {
-            let api = api.clone();
-            functions.push((name, Function::scalars(move |args| api(name, args).map(Into::into))));
-        }
+        for name in EDIT_API { runtime.register_values_scalar_owned(name, api.clone())?; }
         for (name, _) in RECORD_WRITE_API {
-            let shared = self.clone();
-            functions.push((name, Function::values(move |args|
-                write_record(&shared.binding, &shared.edits, &shared.journal, name, &args, limits.values))));
+            let (fence_binding, write_binding, write_edits, write_journal) = (binding.clone(), binding.clone(), edits.clone(), journal.clone());
+            let quota = quota.clone();
+            runtime.register_variable_api(name, move || {
+                let current = fence_binding.try_borrow().map_err(|_| "Lua host binding is busy")?;
+                Ok(current.as_ref().ok_or("Lua invocation ended")?.key.clone())
+            }, move |name, args| write_record(&write_binding, &write_edits, &write_journal, name, &args, limits.values),
+            move |bytes| quota(bytes))?;
         }
+        let bridge: Rc<RefCell<Option<Bridge>>> = Rc::new(RefCell::new(None));
         for name in REDRAW_API {
-            let shared = self.clone();
-            functions.push((name, Function::gated(false, move |arguments| {
-                if holds_key(&shared.binding, arguments, false) { redraw(&shared.bridge, name, arguments) } else { Gated::Refused }
-            })));
+            let (key, redraw_bridge) = (binding.clone(), bridge.clone());
+            runtime.register_gated(name, false, move |arguments| {
+                if holds_key(&key, arguments, false) { redraw(&redraw_bridge, name, arguments) } else { Gated::Refused }
+            })?;
         }
-        let shared = self.clone();
-        functions.push(("logMain", Function::gated(false, move |arguments| match shared.budget() {
-            Some(budget) => log_gate(arguments, &budget),
-            None => Gated::Refused,
-        })));
-        let listened = self.listened.clone();
-        functions.push(("__registerEditListener", Function::gated(false, move |arguments| {
+        runtime.register_gated("logMain", false, log_gate)?;
+        let listened = Rc::new(Cell::new([false; LISTENER_MODES.len()]));
+        let registered = listened.clone();
+        runtime.register_gated("__registerEditListener", false, move |arguments| {
             let Some(GateArgument::String(mode)) = arguments.first() else { return Gated::Refused };
             if let Some(at) = LISTENER_MODES.iter().position(|name| name.as_bytes() == mode.as_slice()) {
-                let mut modes = listened.get();
+                let mut modes = registered.get();
                 modes[at] = true;
-                listened.set(modes);
+                registered.set(modes);
             }
             Gated::Refused
-        })));
-        let shared = self.clone();
-        functions.push(("stopChat", Function::gated(false, move |arguments| {
-            if holds_key(&shared.binding, arguments, false) { shared.stop.set(true); }
+        })?;
+        let (stop_binding, stopped) = (binding.clone(), stop.clone());
+        runtime.register_gated("stopChat", false, move |arguments| {
+            if holds_key(&stop_binding, arguments, false) { stopped.set(true); }
             Gated::Refused
-        })));
+        })?;
         // `sleep(id, time)`: with a `ScriptingSafeIds` key, a promise of `true` once the owner's timer is due.
-        let shared = self.clone();
-        functions.push(("sleep", Function::timer(move |arguments| {
-            if !holds_key(&shared.binding, arguments, false) { return TimerCall::Refused; }
-            let (Some(budget), Ok(bridge)) = (shared.budget(), shared.bridge.try_borrow()) else { return TimerCall::Declined; };
-            let Some(current) = bridge.as_ref() else { return TimerCall::Declined; };
+        let (sleep_binding, sleep_bridge, wait_bridge) = (binding.clone(), bridge.clone(), bridge.clone());
+        runtime.register_timer("sleep", move |arguments| {
+            if !holds_key(&sleep_binding, arguments, false) { return TimerCall::Refused; }
+            let Ok(mut bridge) = sleep_bridge.try_borrow_mut() else { return TimerCall::Declined; };
+            let Some(current) = bridge.as_mut() else { return TimerCall::Declined; };
             // Only publish when the VM waits, and only through the writes preceding sleep().
             if let Some(output) = &current.output {
                 let saved = &mut output.journal.borrow_mut().saved;
                 saved.armed = saved.due.len();
             }
-            TimerCall::Start(sleep_timeout(arguments.get(1), &budget))
-        })));
+            TimerCall::Start(sleep_timeout(arguments.get(1)))
+        }, move |due| match ask_owner(&wait_bridge, HostCall::Sleep { due }) {
+            Some(HostAnswer::Elapsed) if reread(&wait_bridge) => Waited::Elapsed,
+            _ => Waited::Cancelled,
+        })?;
         let sequence = Rc::new(Cell::new(0u32));
         for (name, asynchronous, gate) in HOST_API {
             if !OWNER_API.contains(&name) || matches!(name, "sleep" | "generateImage" | "loadLoreBooksMain") { continue; }
-            let (shared, sequence) = (self.clone(), sequence.clone());
-            let limited = |error: IrError| match error {
-                IrError::Cancelled => Interaction::Cancelled,
-                _ => Interaction::Limit,
-            };
+            let (key, call_bridge, sequence) = (binding.clone(), bridge.clone(), sequence.clone());
             if MODEL_API.contains(&name) {
-                functions.push((name, Function::interaction(asynchronous, 4, false, |_| true, move |args, _| {
-                    let answer = model_call(name, args, &shared.binding, &shared.bridge, &sequence).unwrap_or_else(limited);
-                    noted(&shared.bridge, answer, &Interaction::Cancelled)
-                })));
+                runtime.register_interaction(name, asynchronous, 4, false, |_| true, move |args, _| {
+                    model_call(name, args, &key, &call_bridge, &sequence).unwrap_or_else(|error| match error {
+                        IrError::Cancelled => Interaction::Cancelled,
+                        _ => Interaction::Limit,
+                    })
+                })?;
                 continue;
             }
             let list = matches!(name, "alertSelect" | "similarity");
             let positional = match name { "alertSelect" => 1, "alertInput" => 3, _ if gate == Gate::Always => 1, _ => 2 };
-            let binding = self.binding.clone();
-            let admitted = move |args: &[GateArgument]| gate == Gate::Always || holds_key(&binding, args, gate == Gate::LowLevel);
-            let admits = admitted.clone();
-            functions.push((name, Function::interaction(asynchronous, positional, list, move |key| admits(std::slice::from_ref(key)),
+            runtime.register_interaction(name, asynchronous, positional, list,
+                move |args| gate == Gate::Always || holds_key(&key, args, gate == Gate::LowLevel),
                 move |args, values| {
-                    if !admitted(args) { return Interaction::Refused; }
-                    let answer = match shared.bridge.borrow_mut().as_mut() {
-                        Some(current) => current.interaction(name, args, values, &sequence).unwrap_or_else(limited),
-                        None => Interaction::Thrown(utf16(&unavailable(name))),
-                    };
-                    noted(&shared.bridge, answer, &Interaction::Cancelled)
-                })));
+                    let mut bridge = call_bridge.borrow_mut();
+                    let Some(current) = bridge.as_mut() else { return Interaction::Thrown(utf16(&unavailable(name))); };
+                    current.interaction(name, args, values, &sequence).unwrap_or_else(|error| match error {
+                        IrError::Cancelled => Interaction::Cancelled,
+                        _ => Interaction::Limit,
+                    })
+                })?;
         }
-        let shared = self.clone();
-        functions.push(("hash", Function::interaction(true, 2, false, |_| true, move |args, _| {
-            let active = shared.journal.borrow();
+        let pending = bridge.clone();
+        runtime.register_interaction_wait(move |due| {
+            pending.borrow_mut().as_mut().map_or(InteractionReply::Cancelled, |current| current.wait(due))
+        })?;
+        let hash_journal = journal.clone();
+        runtime.register_interaction("hash", true, 2, false, |_| true, move |args, _| {
+            let active = hash_journal.borrow();
             let Some(current) = active.as_ref() else { return Interaction::Thrown(utf16(&unavailable("hash"))); };
             let text = match host_text(&args[1], &current.borrow().budget) {
                 Ok(text) => text,
@@ -1850,212 +1852,135 @@ impl Shared {
                 None => Cow::Owned(String::from_utf16_lossy(&text.units().collect::<Vec<_>>())),
             };
             Interaction::Resolved(utf16(&hex::encode(Sha256::digest(value.as_bytes()))))
-        })));
-        let shared = self.clone();
-        functions.push(("loadLoreBooksMain", Function::async_text(2, move |arguments, _| {
-            if !holds_key(&shared.binding, arguments, true) { return AsyncText::Refused; }
-            noted(&shared.bridge, shared.lore(&arguments[1]), &AsyncText::Cancelled)
-        })));
-        let shared = self.clone();
-        functions.push(("generateImage", Function::async_text(3, move |arguments, options| {
-            if !holds_key(&shared.binding, arguments, true) { return AsyncText::Refused; }
-            let answer = image_call(arguments, options, &shared.bridge).unwrap_or_else(|error| match error {
+        })?;
+        let (lore_binding, lore_bridge, lore_journal, lore_edits) = (binding.clone(), bridge.clone(), journal.clone(), edits.clone());
+        let reserve = quota.clone();
+        runtime.register_async_text("loadLoreBooksMain", 2, move |arguments, _| {
+            if !holds_key(&lore_binding, arguments, true) { return AsyncText::Refused; }
+            let binding = lore_binding.borrow();
+            let Some(current) = binding.as_ref() else { return AsyncText::Refused; };
+            let missing = || AsyncText::Rejected(utf16(&unavailable("loadLoreBooks")));
+            if !current.source.has_processor() { return missing(); }
+            {
+                let bridge = lore_bridge.borrow();
+                let Some(owner) = bridge.as_ref().filter(|owner| owner.interactions) else { return missing(); };
+                if owner.shutdown.is_cancelled() { return AsyncText::Cancelled; }
+            }
+            match load_lore(current, &arguments[1], &lore_bridge, &lore_journal, &lore_edits) {
+                Ok(text) => AsyncText::Resolved(units(&text)),
+                Err(error) if error == "lua-host-cancelled" => AsyncText::Cancelled,
+                Err(error) if error == "lua-history-read" => { unread(&lore_bridge); AsyncText::Cancelled }
+                Err(error) => match error.strip_prefix("lua-script-error:") {
+                    Some(message) => AsyncText::Rejected(utf16(message)),
+                    None => AsyncText::Rejected(utf16(&format!("loadLoreBooks: the lorebook cannot be read ({error})"))),
+                },
+            }
+        }, move |bytes| reserve(bytes))?;
+        let (image_binding, image_bridge, reserve) = (binding.clone(), bridge.clone(), quota.clone());
+        runtime.register_async_text("generateImage", 3, move |arguments, options| {
+            if !holds_key(&image_binding, arguments, true) { return AsyncText::Refused; }
+            image_call(arguments, options, &image_bridge).unwrap_or_else(|error| match error {
                 IrError::Cancelled => AsyncText::Cancelled,
                 _ => AsyncText::Rejected(utf16("generateImage: the text is too large")),
-            });
-            noted(&shared.bridge, answer, &AsyncText::Cancelled)
-        })));
+            })
+        }, move |bytes| reserve(bytes))?;
         #[cfg(test)]
-        functions.extend(self.test_functions());
-        functions
-    }
-
-    /// `loadLoreBooks` of a call that holds its key.
-    fn lore(&self, reserve: &GateArgument) -> AsyncText {
-        let binding = self.binding.borrow();
-        let Some(current) = binding.as_ref() else { return AsyncText::Refused; };
-        let missing = || AsyncText::Rejected(utf16(&unavailable("loadLoreBooks")));
-        if !current.source.has_processor() { return missing(); }
+        runtime.register_values_scalar(TEST_PANIC, |_, _| -> Result<ScalarReturn, String> { panic!("injected Lua host panic") })?;
+        #[cfg(test)]
+        let unwind = Rc::new(Cell::new(false));
+        #[cfg(test)]
         {
-            let bridge = self.bridge.borrow();
-            let Some(owner) = bridge.as_ref().filter(|owner| owner.interactions) else { return missing(); };
-            if owner.shutdown.is_cancelled() { return AsyncText::Cancelled; }
-        }
-        match load_lore(current, reserve, &self.bridge, &self.journal, &self.edits) {
-            Ok(text) => AsyncText::Resolved(units(&text)),
-            Err(error) if error == "lua-host-cancelled" => AsyncText::Cancelled,
-            Err(error) if error == "lua-history-read" => { unread(&self.bridge); AsyncText::Cancelled }
-            Err(error) => match error.strip_prefix("lua-script-error:") {
-                Some(message) => AsyncText::Rejected(utf16(message)),
-                None => AsyncText::Rejected(utf16(&format!("loadLoreBooks: the lorebook cannot be read ({error})"))),
-            },
-        }
-    }
-
-    fn services(&self) -> Services {
-        let (clock, waiting, quota) = (self.clone(), self.clone(), self.clone());
-        Services {
-            date: Box::new(move |read| clock.binding.try_borrow().ok()?.as_ref()?.source.date(read)),
-            wait: Box::new(move |wait| {
-                #[cfg(test)]
-                if waiting.unwind.replace(false) { panic!("injected Lua runtime boundary panic"); }
-                let reply = match wait {
-                    Wait::Timer(due) => match ask_owner(&waiting.bridge, HostCall::Sleep { due }) {
-                        Some(HostAnswer::Elapsed) if reread(&waiting.bridge) => InteractionReply::Timer,
-                        _ => InteractionReply::Cancelled,
-                    },
-                    Wait::Interaction(due) => {
-                        let mut bridge = waiting.bridge.borrow_mut();
-                        let Some(current) = bridge.as_mut().filter(|current| !current.pending.is_empty()) else {
-                            // Only an engine that broke waits for an answer to nothing.
-                            return InteractionReply::Cancelled;
-                        };
-                        current.wait(due)
-                    }
-                };
-                noted(&waiting.bridge, reply, &InteractionReply::Cancelled)
-            }),
-            reserve: Box::new(move |bytes| {
-                let current = quota.journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?;
-                let bytes = bytes.saturating_add(std::mem::size_of::<Charge>());
-                let charge = current.borrow().budget.reserve_owned(bytes).map_err(|_| lua::LIMIT_LABEL.to_owned())?;
-                Ok(Box::new(charge))
-            }),
-        }
-    }
-
-    #[cfg(test)]
-    fn test_functions(&self) -> Vec<(&'static str, Function)> {
-        let (armed, keyed, held, active) = (self.unwind.clone(), self.binding.clone(), self.held_budget.clone(), self.journal.clone());
-        vec![
-            (TEST_PANIC, Function::scalars(|_| panic!("injected Lua host panic"))),
-            (TEST_UNWIND, Function::scalars(move |_| {
+            let armed = unwind.clone();
+            runtime.register_values_scalar(TEST_UNWIND, move |_, _| {
                 armed.set(true);
-                Ok(ScalarReturn::NoValues.into())
-            })),
-            (TEST_KEY, Function::scalars(move |_| {
-                let key = keyed.borrow().as_ref().and_then(|current| current.key.clone());
-                Ok(key.map_or(ScalarReturn::NoValues, |key| ScalarReturn::One(Scalar::String(key))).into())
-            })),
-            (TEST_BUDGET_REMAINING, Function::scalars(move |arguments| {
-                let Some(Scalar::Number(remaining)) = arguments.first() else { return Err("expected remaining byte count".into()) };
-                if !remaining.is_finite() || *remaining < 0.0 { return Err("invalid remaining byte count".into()); }
+                Ok(ScalarReturn::NoValues)
+            })?;
+        }
+        #[cfg(test)]
+        let held_budget=Rc::new(RefCell::new(None));
+        #[cfg(test)]
+        {
+            let (held,active)=(held_budget.clone(),journal.clone());
+            runtime.register_values_scalar(TEST_BUDGET_REMAINING,move |_,arguments|{
+                let Some(Scalar::Number(remaining))=arguments.first() else{return Err("expected remaining byte count".into())};
+                if !remaining.is_finite()||*remaining<0.0{return Err("invalid remaining byte count".into());}
                 held.borrow_mut().take();
-                let budget = active.borrow().as_ref().cloned().ok_or("lua-host-journal")?.borrow().budget.clone();
-                let available = budget.limits().max_owned_bytes.saturating_sub(budget.owned_bytes());
-                *held.borrow_mut() = Some(budget.reserve_owned(available.saturating_sub(*remaining as usize)).map_err(|error| format!("ir: {error:?}"))?);
-                Ok(ScalarReturn::NoValues.into())
-            })),
-            (TEST_HOLD, Function::scalars(|arguments| {
-                let Some(Scalar::String(name)) = arguments.first() else { return Err("expected a hold name".into()) };
-                let mut holds = HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let hold = holds.iter().position(|(held, ..)| held == name).map(|index| holds.remove(index));
-                drop(holds);
-                if let Some((_, entered, release)) = hold {
-                    let _ = entered.send(());
-                    // Bounded, so a lost release cannot keep the Lua thread.
-                    let _ = release.recv_timeout(Duration::from_secs(120));
-                }
-                Ok(ScalarReturn::NoValues.into())
-            })),
-        ]
-    }
-}
-
-/// What a run calls. The access key of the run stands before the arguments of a handler and after the mode of a listener.
-enum Start<'a> {
-    Load(&'a str),
-    Listener { mode: &'a str, value: &'a [u16], meta: &'a [u16] },
-    Handler { name: &'a str, arguments: &'a [Vec<u16>] },
-}
-
-/// What one run may do and for how long.
-struct Terms {
-    permissions: Permissions,
-    duration: Duration,
-    cancellation: Cancellation,
-    bridge: Option<Bridge>,
-}
-
-/// One engine of the cache: a VM with the whole host surface registered before any card code runs.
-struct Engine {
-    runtime: Box<dyn Runtime>,
-    /// Its script can break it, so what it says of the app's time and stop holds only if the app knows the same.
-    isolated: bool,
-    /// Its last run ended it for good.
-    spent: bool,
-    shared: Shared,
-}
-
-impl Engine {
-    fn new(engine: &dyn lua::Engine, limits: Limits, budget: Option<Arc<dyn MemoryBudget>>) -> Result<Self, lua::Error> {
-        let shared = Shared::default();
-        let runtime = engine.open(Setup { limits, memory: budget, modules: &MODULES, functions: shared.functions(limits),
-            packed: lua_engines::packed(engine), services: shared.services() })?;
-        Ok(Self { runtime, isolated: engine.about().isolated, spent: false, shared })
+                let budget=active.borrow().as_ref().cloned().ok_or("lua-host-journal")?.borrow().budget.clone();
+                let available=budget.limits().max_owned_bytes.saturating_sub(budget.owned_bytes());
+                *held.borrow_mut()=Some(budget.reserve_owned(available.saturating_sub(*remaining as usize)).map_err(|error|format!("ir: {error:?}"))?);
+                Ok(ScalarReturn::NoValues)
+            })?;
+        }
+        #[cfg(test)]
+        runtime.register_values_scalar(TEST_HOLD, |_, arguments| {
+            let Some(Scalar::String(name)) = arguments.first() else { return Err("expected a hold name".into()) };
+            let mut holds = HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let hold = holds.iter().position(|(held, ..)| held == name).map(|index| holds.remove(index));
+            drop(holds);
+            if let Some((_, entered, release)) = hold {
+                let _ = entered.send(());
+                // Bounded, so a lost release cannot keep the Lua thread.
+                let _ = release.recv_timeout(Duration::from_secs(120));
+            }
+            Ok(ScalarReturn::NoValues)
+        })?;
+        Ok(Self { runtime, binding, edits, journal, stop, listened, dropped, bridge, #[cfg(test)] unwind, #[cfg(test)] held_budget })
     }
 
     fn listens(&self, mode: &str) -> bool {
-        LISTENER_MODES.iter().zip(self.shared.listened.get()).any(|(name, listened)| listened && *name == mode)
+        LISTENER_MODES.iter().zip(self.listened.get()).any(|(name, listened)| listened && *name == mode)
     }
 
-    /// One invocation under its own access key. Afterwards the caller drops an engine that is [`Engine::spent`].
-    fn run(&mut self, start: Start<'_>, source: &Rc<dyn Conversation>, journal: &Rc<RefCell<Journal>>, terms: Terms) -> Result<Run, String> {
-        let Terms { permissions, duration, cancellation, mut bridge } = terms;
+    /// One invocation under its own access key; `start` receives the key. Every runtime call is contained: a host panic
+    /// is `Run::Panicked`, after which the caller drops this engine.
+    fn run(&mut self, source: &Rc<dyn Conversation>, permissions: Permissions, journal: &Rc<RefCell<Journal>>,
+        start: impl FnOnce(&mut Runtime, &str) -> LuaResult<()>, syntax_fails: bool, mut bridge: Option<Bridge>) -> Result<Run, String> {
         let budget = journal.borrow().budget.clone();
         source.bind_variable_budget(&budget)?;
         source.begin()?;
         journal.borrow_mut().saved.begin();
-        *self.shared.journal.borrow_mut() = Some(journal.clone());
+        *self.journal.borrow_mut() = Some(journal.clone());
         if let Some(current) = &mut bridge { current.source = Some(source.clone()); }
-        *self.shared.bridge.borrow_mut() = bridge;
-        let key = (!matches!(start, Start::Load(_))).then(|| uuid::Uuid::new_v4().to_string());
-        let given = utf16(key.as_deref().unwrap_or_default());
-        self.shared.stop.set(false);
-        self.shared.dropped.borrow_mut().clear();
-        *self.shared.binding.borrow_mut() = Some(Binding { source: source.clone(), key, permissions, budget: budget.clone() });
-        let started = Instant::now();
-        let outcome = match start {
-            Start::Load(text) => self.runtime.run(lua::Call::Source(text), duration, &cancellation),
-            Start::Listener { mode, value, meta } =>
-                self.runtime.run(lua::Call::Listener([&utf16(mode), &given, value, meta]), duration, &cancellation),
-            Start::Handler { name, arguments } => {
-                let arguments = [given.as_slice()].into_iter().chain(arguments.iter().map(Vec::as_slice)).collect::<Vec<_>>();
-                self.runtime.run(lua::Call::Handler { name: &utf16(name), arguments: &arguments }, duration, &cancellation)
-            }
-        };
-        self.spent = !matches!(&outcome, Ok(outcome) if outcome.reusable());
-        self.shared.binding.borrow_mut().take();
-        self.shared.journal.borrow_mut().take();
-        let (stopped, cancelled) = self.shared.bridge.borrow_mut().take().map_or((None, false), |current| (current.stopped.get(), current.cancelled.get()));
+        *self.bridge.borrow_mut() = bridge;
+        let key = uuid::Uuid::new_v4().to_string();
+        self.stop.set(false);
+        self.dropped.borrow_mut().clear();
+        *self.binding.borrow_mut() = Some(Binding { source: source.clone(), key: key.clone(), permissions, budget: budget.clone() });
+        let runtime = &mut self.runtime;
+        let run = catch_unwind(AssertUnwindSafe(|| match start(runtime, &key) {
+            Err(error) => match (runtime.declined(), runtime.terminal_reason()) {
+                (Some(label), _) => Run::Stopped(label),
+                (None, Some(reason)) => Run::Terminal(reason),
+                // TS reports a syntax error of top-level code as an initialization error; it has no other limit here.
+                (None, None) if syntax_fails && matches!(error, LuaError::SyntaxError { .. }) => Run::Failed(diagnostic(&error)),
+                (None, None) => Run::Stopped("lua-edit-limit".into()),
+            },
+            Ok(()) => loop {
+                let step = runtime.step();
+                #[cfg(test)]
+                if self.unwind.replace(false) { panic!("injected Lua runtime boundary panic"); }
+                match step {
+                    Step::Suspended => continue,
+                    step => break classify(runtime, step),
+                }
+            },
+        }));
+        // A panic in host code retired the VM, so the run ended as terminal whether card code caught it or not; a panic
+        // in Rust code outside a callback unwinds to here.
+        let run = match run { Ok(run) if !self.runtime.panicked() => run, _ => Run::Panicked };
+        self.binding.borrow_mut().take();
+        self.journal.borrow_mut().take();
+        let stopped = self.bridge.borrow_mut().take().and_then(|current| current.stopped.get());
         #[cfg(test)]
-        self.shared.held_budget.borrow_mut().take();
+        self.held_budget.borrow_mut().take();
         source.end()?;
-        let cancelled = cancelled || cancellation.is_cancelled();
-        let run = match (outcome, start) {
-            (Err(lua::Error::Panic), _) => return Ok(Run::Panicked),
-            _ if matches!(budget.check(), Err(IrError::Cancelled)) => { self.spent = true; Run::Terminal(Terminal::Cancelled) }
-            (Ok(Outcome::Loaded), Start::Load(_)) => Run::Initialized,
-            (Ok(Outcome::Listener(value)), Start::Listener { .. }) => Run::Listener(value),
-            (Ok(Outcome::Handler(value)), Start::Handler { .. }) => Run::Handler(value),
-            (Ok(Outcome::Failed(message)), _) => Run::Failed(diagnostic(&message)),
-            (Ok(Outcome::Stopped(label)), _) => Run::Stopped(diagnostic(&label)),
-            (Ok(Outcome::Terminal(Terminal::Cancelled)), _) if !self.isolated || cancelled =>
-                stopped.map_or(Run::Terminal(Terminal::Cancelled), |label| Run::Stopped(label.into())),
-            (Ok(Outcome::Terminal(Terminal::Deadline)), _) if !self.isolated || started.elapsed() >= duration => Run::Terminal(Terminal::Deadline),
-            // TS reports a syntax error of top-level code as an initialization error; it has no other limit here.
-            (Err(lua::Error::Syntax(message)), Start::Load(_)) => Run::Failed(diagnostic(&message)),
-            (Ok(_), _) => self.fault("an answer to another question"),
-            (Err(lua::Error::Fault(what)), _) => self.fault(&what),
-            (Err(_), _) => Run::Stopped("lua-edit-limit".into()),
-        };
-        Ok(run)
-    }
-
-    fn fault(&mut self, what: &str) -> Run {
-        self.spent = true;
-        crate::native_log::log_global("warn", "lua", format!("{FAULT} {}", crate::native_log::mask(&diagnostic(&what))));
-        Run::Stopped(FAULT.into())
+        if !matches!(&run, Run::Panicked) && matches!(budget.check(), Err(IrError::Cancelled)) {
+            return Ok(Run::Terminal(Terminal::Cancelled));
+        }
+        Ok(match (&run, stopped) {
+            (Run::Terminal(Terminal::Cancelled), Some(label)) => Run::Stopped(label.into()),
+            _ => run,
+        })
     }
 }
 
@@ -2225,11 +2150,10 @@ impl Listeners {
 
 const INIT_TIMEOUT: &str = "Lua initialization timed out";
 
-enum Init { Ready, Failed(String), Cancelled, Panicked }
+enum Init { Ready, Failed(String), Cancelled, Panicked, Unexpected }
 
 /// Owns the engines across requests, keyed as TS keys them.
 pub(super) struct LuaHost {
-    pub(super) engine: &'static dyn lua::Engine,
     /// Each engine with the use count of its last use.
     engines: HashMap<EngineKey, (Engine, u64)>,
     pub(super) memory_budget: Option<Arc<dyn MemoryBudget>>,
@@ -2247,7 +2171,7 @@ impl LuaHost {
 
     /// `deadlines` bound the top-level code and each call; `capacity` is the `scriptingEngineCacheEntries` budget.
     pub(super) fn new(limits: Limits, deadlines: Deadlines, capacity: usize) -> Result<Self, String> {
-        Ok(Self { engine: lua_engines::engine(), engines: HashMap::new(), memory_budget: None, uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
+        Ok(Self { engines: HashMap::new(), memory_budget: None, uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
     }
 
     // `evictIdleScriptingEngines` after each use: the least recently used engines go first.
@@ -2270,19 +2194,18 @@ impl LuaHost {
         let budget = if key.1 == EditMode::Output.listener() && code.starts_with(super::lua_thread::TEST_NO_OUTPUT_MEMORY) {
             Some(super::lua_thread::exhausted_budget())
         } else { budget };
-        let mut engine = match Engine::new(self.engine, limits, budget) {
+        let mut engine = match Engine::new(limits, budget) {
             Ok(engine) => engine,
             // Lua can report a refused stack expansion as a stack error during API registration.
-            Err(lua::Error::Memory | lua::Error::Stack) => return Ok(Init::Failed(stopped_message(lua::MEMORY_LABEL))),
-            Err(lua::Error::Panic) => return Ok(Init::Panicked),
-            Err(lua::Error::Fault(_)) => return Ok(Init::Failed(stopped_message(FAULT))),
-            Err(error) => return Err(error.to_string()),
+            Err(error) if error.chain().any(|cause| matches!(cause.downcast_ref::<LuaError>(),
+                Some(LuaError::MemoryError(_) | LuaError::StackError))) => return Ok(Init::Failed(stopped_message("lua-memory"))),
+            Err(error) => return Err(diagnostic(&error)),
         };
         let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);
-        // Top-level code has no key, so its writes are refused.
-        let terms = Terms { permissions: Permissions::Safe, duration: self.deadlines.of(key.3), cancellation: cancellation.clone(), bridge };
-        let run = engine.run(Start::Load(&text), source, journal, terms);
-        edits.extend(std::mem::take(&mut *engine.shared.edits.borrow_mut()));
+        let (duration, cancellation) = (self.deadlines.of(key.3), cancellation.clone());
+        // Top-level code receives no key, so its writes are refused.
+        let run = engine.run(source, Permissions::Safe, journal, |runtime, _| runtime.start_ignoring_result(&text, duration, cancellation), true, bridge);
+        edits.extend(std::mem::take(&mut *engine.edits.borrow_mut()));
         Ok(match run? {
             Run::Initialized => {
                 self.engines.insert(key.clone(), (engine, 0));
@@ -2294,21 +2217,8 @@ impl LuaHost {
             Run::Stopped(label) => Init::Failed(stopped_message(&label)),
             Run::Terminal(Terminal::Cancelled) => Init::Cancelled,
             Run::Panicked => Init::Panicked,
-            Run::Listener(_) | Run::Handler(_) => unreachable!("a run answers only what it was asked"),
+            Run::Listener(_) | Run::Handler(_) | Run::Unexpected => Init::Unexpected,
         })
-    }
-
-    /// One run of a cached engine, whose writes it hands over, and whether `stopChat` ran. An engine that ended for good leaves
-    /// the cache here, whatever else goes wrong.
-    fn run_cached(&mut self, key: &EngineKey, start: Start<'_>, source: &Rc<dyn Conversation>, journal: &Rc<RefCell<Journal>>,
-        terms: Terms, edits: &mut Vec<Edit>) -> Result<(Run, bool), String> {
-        let engine = self.engine(key)?;
-        let run = engine.run(start, source, journal, terms);
-        edits.extend(std::mem::take(&mut *engine.shared.edits.borrow_mut()));
-        for code in engine.shared.dropped.take() { note(code, &key.1); }
-        let stop = engine.shared.stop.get();
-        if engine.spent { self.engines.remove(key); }
-        run.map(|run| (run, stop))
     }
 
     fn engine(&mut self, key: &EngineKey) -> Result<&mut Engine, String> {
@@ -2350,6 +2260,7 @@ impl LuaHost {
             if let Some(index) = batch.index { meta.push((Text::from_str("index", budget).map_err(ir)?, Value::Number(index as f64))).map_err(ir)?; }
             let meta = units(&json::stringify(&Value::Object(meta), budget).map_err(ir)?.ok_or("meta has no JSON text")?);
             let name = batch.mode.listener();
+            let mode = utf16(name);
             for code in batch.triggers {
                 let failed = |message| report(RequestListenerNotice::Error { message, script: Some(code.clone()) });
                 self.evict_idle();
@@ -2364,6 +2275,7 @@ impl LuaHost {
                     }
                     Init::Cancelled => return Ok(Some(Status::Cancelled)),
                     Init::Panicked => return Err(PANICKED.into()),
+                    Init::Unexpected => return Err(UNEXPECTED.into()),
                 }
                 // A script without a listener for this mode is not called, and the value goes on as it is.
                 if !self.engine(&key)?.listens(name) { continue; }
@@ -2375,6 +2287,7 @@ impl LuaHost {
                         (_, error) => ir(error),
                     })?.ok_or("lua-edit-undefined-data")?),
                 };
+                let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
                 let mut bridge = bridge(&self.calls, batch.cancellation, budget);
                 // An input or request listener hands its writes over before a wait as a trigger's script does.
@@ -2382,10 +2295,13 @@ impl LuaHost {
                 if let (Some(current), Some(prior), true) = (bridge.as_mut(), prior, output_waits) {
                     current.output = Some(OutputWrites::new(&journal, prior));
                 }
-                let terms = Terms { permissions, duration: self.deadlines.listener, cancellation: batch.cancellation.clone(), bridge };
-                let start = Start::Listener { mode: name, value: &value, meta: &meta };
-                let (run, _) = self.run_cached(&key, start, batch.source, &journal, terms, edits)?;
-                return Ok(Some(match run {
+                let engine = self.engine(&key)?;
+                let run = engine.run(batch.source, permissions, &journal, |runtime, access_key| {
+                    runtime.start_listener([&mode, &utf16(access_key), &value, &meta], timeout, cancellation)
+                }, false, bridge);
+                edits.extend(std::mem::take(&mut *engine.edits.borrow_mut()));
+                for code in engine.dropped.take() { note(code, name); }
+                let status = match run? {
                     Run::Listener(None) => continue,
                     Run::Failed(message) => {
                         note("lua-listener-error", name);
@@ -2396,33 +2312,35 @@ impl LuaHost {
                     Run::Listener(Some(result)) => match listener_result(&result, budget, failed) {
                         Ok(Value::Null | Value::Undefined) => continue,
                         Ok(value) => { *data = value; continue }
-                        Err(IrError::Cancelled) => {
-                            // The send is over, and the script with it.
-                            self.engines.remove(&key);
-                            Status::Cancelled
-                        }
+                        Err(IrError::Cancelled) => Status::Cancelled,
                         Err(_) => {
                             failed(stopped_message("lua-edit-limit"));
                             continue
                         }
                     }
-                    // TS logs the timeout and goes on with the next listener.
+                    // TS logs the timeout and goes on with the next listener. This host also drops the engine, whose
+                    // retired VM cannot run again.
                     Run::Terminal(Terminal::Deadline) => {
+                        self.engines.remove(&key);
                         note("lua-listener-timeout", name);
                         report(RequestListenerNotice::Timeout);
                         continue
                     }
                     // The view names a listener that could not run.
-                    Run::Stopped(label) if display => return Err(label),
+                    Run::Stopped(label) if display => { self.engines.remove(&key); return Err(label) }
                     Run::Stopped(label) => {
+                        self.engines.remove(&key);
                         note("lua-listener-error", name);
                         failed(stopped_message(&label));
                         continue
                     }
                     Run::Terminal(Terminal::Cancelled) => Status::Cancelled,
-                    Run::Panicked => return Err(PANICKED.into()),
-                    Run::Initialized | Run::Handler(_) => unreachable!("a run answers only what it was asked"),
-                }));
+                    Run::Panicked => { self.engines.remove(&key); return Err(PANICKED.into()) }
+                    Run::Initialized | Run::Handler(_) | Run::Unexpected => { self.engines.remove(&key); return Err(UNEXPECTED.into()) }
+                };
+                // A cancelled engine is never reused.
+                self.engines.remove(&key);
+                return Ok(Some(status));
             }
             self.evict_idle();
             Ok(None)
@@ -2456,6 +2374,7 @@ impl LuaHost {
                 Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(shown_error(&self.wrapper.0, &message)))),
                 Init::Cancelled => return Ok((Value::Undefined, CallStatus::Cancelled)),
                 Init::Panicked => return Err(PANICKED.into()),
+                Init::Unexpected => return Err(UNEXPECTED.into()),
             }
             let entry = entry(call.entry);
             if let Entry::Listener { mode, .. } = &entry {
@@ -2467,27 +2386,33 @@ impl LuaHost {
             }
             let display = matches!(entry, Entry::Listener { display: true, .. });
             let permissions = if display { Permissions::EditDisplay } else if call.low_level { Permissions::LowLevel } else { Permissions::Safe };
+            let (duration, cancellation) = (self.deadlines.of(call.deadline), call.cancellation.clone());
             let mut bridge = bridge(&self.calls, call.cancellation, budget);
             if let (Some(current), Some(prior)) = (&mut bridge, prior) {
                 current.output = Some(OutputWrites::new(&journal, Some(prior)));
             }
-            let terms = Terms { permissions, duration: self.deadlines.of(call.deadline), cancellation: call.cancellation.clone(), bridge };
-            let extra = |values: &[&str]| values.iter().map(|value| utf16(value)).collect::<Vec<_>>();
-            let (value, arguments);
-            let start = match entry {
-                Entry::Handler { name, extra: defaults } => {
-                    arguments = press.filter(|data| !data.is_empty()).map_or_else(|| extra(defaults), <[_]>::to_vec);
-                    Start::Handler { name, arguments: &arguments }
+            let engine = self.engine(&key)?;
+            let run = engine.run(call.source, permissions, &journal, |runtime, access_key| {
+                let access_key = utf16(access_key);
+                match entry {
+                    Entry::Handler { name, extra } => {
+                        let extra = match press {
+                            Some(data) if !data.is_empty() => data.to_vec(),
+                            _ => extra.iter().map(|value| utf16(value)).collect::<Vec<_>>(),
+                        };
+                        let arguments = [access_key.as_slice()].into_iter().chain(extra.iter().map(Vec::as_slice)).collect::<Vec<_>>();
+                        runtime.start_handler(&utf16(name), &arguments, duration, cancellation)
+                    }
+                    // The data is `''`: JSON text, or as is for `editDisplay`.
+                    Entry::Listener { mode, display } =>
+                        runtime.start_listener([&utf16(mode), &access_key, &utf16(if display { "" } else { "\"\"" }), &utf16("{}")],
+                            duration, cancellation),
                 }
-                // The data is `''`: JSON text, or as is for `editDisplay`.
-                Entry::Listener { mode, display } => {
-                    value = extra(&[if display { "" } else { "\"\"" }, "{}"]);
-                    Start::Listener { mode, value: &value[0], meta: &value[1] }
-                }
-            };
-            let (run, stopped) = self.run_cached(&key, start, call.source, &journal, terms, &mut edits)?;
+            }, false, bridge);
+            edits.extend(std::mem::take(&mut *engine.edits.borrow_mut()));
+            for code in engine.dropped.take() { note(code, call.entry); }
             // A stop `stopChat` set stays after an error, as `ScriptingEngineState.stopSending` does.
-            stop = stopped;
+            stop = engine.stop.get();
             let calls = &self.calls;
             let report = |message: String| -> Result<(), String> {
                 if press.is_none() {
@@ -2501,7 +2426,7 @@ impl LuaHost {
                 }
                 Ok(())
             };
-            let value = match run {
+            let value = match run? {
                 Run::Handler(value) => {
                     if value == Scalar::Boolean(false) { stop = true; }
                     match value {
@@ -2531,19 +2456,25 @@ impl LuaHost {
                     report(shown_error(&self.wrapper.0, &message))?;
                     Value::Undefined
                 }
+                // TS logs the timeout and keeps the engine; this host drops it, since its retired VM cannot run again.
                 Run::Terminal(Terminal::Deadline) => {
+                    self.engines.remove(&key);
                     note("lua-listener-timeout", call.entry);
                     if let Some(notice) = notice { notice(RequestListenerNotice::Timeout); }
                     Value::Undefined
                 }
-                Run::Terminal(Terminal::Cancelled) => return Ok((Value::Undefined, CallStatus::Cancelled)),
+                Run::Terminal(Terminal::Cancelled) => {
+                    self.engines.remove(&key);
+                    return Ok((Value::Undefined, CallStatus::Cancelled));
+                }
                 Run::Stopped(label) => {
                     note("lua-handler-error", call.entry);
                     report(stopped_message(&label))?;
+                    self.engines.remove(&key);
                     return Ok((Value::Undefined, CallStatus::Stopped(label)));
                 }
-                Run::Panicked => return Err(PANICKED.into()),
-                Run::Initialized => unreachable!("a run answers only what it was asked"),
+                Run::Panicked => { self.engines.remove(&key); return Err(PANICKED.into()) }
+                Run::Initialized | Run::Unexpected => { self.engines.remove(&key); return Err(UNEXPECTED.into()) }
             };
             self.evict_idle();
             Ok((value, CallStatus::Returned))
