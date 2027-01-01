@@ -41,26 +41,11 @@ export function installPageTools() {
         if (found.length !== 1) throw new Error(`${found.length} matches for ${label}`)
         return found[0]
     }
-    // When the list of the characters was drawn first and nothing covered it, and when a picture of it came last. `seen` is when the first look was.
-    const born = { seen: Date.now(), looks: 0, pictures: 0 }
-    const look = () => {
-        const [first] = [...all('[data-char-id]'), ...all('button[aria-label="Menu"]')], now = Date.now()
-        if (!born.list) {
-            const box = first?.getBoundingClientRect()
-            if (box && first.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) born.list = now
-            else born.looks++
-        } else {
-            const there = all('[data-char-id] img').filter(image => image.complete && image.naturalWidth && image.getBoundingClientRect().top < innerHeight).length
-            if (there > born.pictures) Object.assign(born, { pictures: there, drawn: now })
-        }
-        if (now - (born.list ?? now) < 5_000) requestAnimationFrame(look)
-    }
-    look()
     const rowText = element => element.querySelector('.chattext')?.innerText.trim() ?? ''
     let frames, builds, scripts, screen, marks
     const loading = () => all('[data-chat-initial-loading], .inset-0.z-30 > .loading-progress').length > 0
     globalThis.__appRun = {
-        visible, text, all, bars, dialogs, failures, modals, born,
+        visible, text, all, bars, dialogs, failures, modals,
         click(selector) { press(one(all(selector).filter(element => !element.disabled), selector)) },
         // The innermost visible elements that show exactly this text.
         clickText(value, root = document) {
