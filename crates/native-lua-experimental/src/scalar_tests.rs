@@ -170,6 +170,85 @@ fn disabled_intrinsic_and_scheduler_yield_do_not_create_a_host_request() {
     assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::Boolean(true)));
 }
 
+/// A script that never ends by itself, for each place it can stay in. `running` says that it is there.
+const ENDLESS: [(&str, &str); 14] = [
+    ("top level", "running() while true do end"),
+    ("protected call", "while true do pcall(function() running() while true do end end) end"),
+    ("message handler", "xpcall(error, function() running() while true do end end)"),
+    ("coroutine", "local c = coroutine.create(function() running() while true do end end) while true do coroutine.resume(c) end"),
+    ("wrapped coroutine", "coroutine.wrap(function() pcall(function() running() while true do end end) end)()"),
+    ("coroutine in a coroutine", "coroutine.wrap(function() coroutine.wrap(function() running() while true do end end)() end)()"),
+    ("gsub callback", "string.gsub('a', '.', function() running() while true do end end)"),
+    ("sort callback", "table.sort({3, 2, 1}, function() running() while true do end end)"),
+    ("metamethod", "return setmetatable({}, {__index = function() running() while true do end end}).x"),
+    ("close handler", "local value <close> = setmetatable({}, {__close = function() running() while true do end end})"),
+    ("finalizer", "setmetatable({}, {__gc = function() running() while true do end end}) collectgarbage()"),
+    ("pattern", "running() return string.match(string.rep('a', 200), string.rep('a*', 20) .. 'z')"),
+    ("recursion", "local function again(n) if n > 0 then return again(n - 1) end end running() while true do again(100) end"),
+    ("yields", "running() while true do coroutine.yield() end"),
+];
+
+// Each script has its own thread, so one that nothing stops fails the test and does not hold it.
+#[test]
+fn a_script_is_stopped_wherever_it_stays() {
+    for (cancelled, reason) in [(false, Terminal::Deadline), (true, Terminal::Cancelled)] {
+        let scripts = ENDLESS.map(|(place, source)| {
+            let cancellation = Cancellation::default();
+            let ((reach, reached), (end, ended)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+            let own = cancellation.clone();
+            std::thread::spawn(move || {
+                let mut runtime = Runtime::new(Limits::default()).unwrap();
+                runtime.register_sync("running", move |_, _| { let _ = reach.send(()); Ok(Json::Null) }).unwrap();
+                runtime.start(source, if cancelled { Duration::from_secs(600) } else { Duration::from_millis(500) }, own).unwrap();
+                let step = loop { let step = runtime.step(); if step != Step::Suspended { break step; } };
+                let next = runtime.start("return 1", Duration::from_secs(5), Cancellation::default()).is_ok();
+                let _ = end.send((step, next));
+            });
+            (place, cancellation, reached, ended)
+        });
+        for (place, cancellation, reached, ended) in scripts {
+            if cancelled {
+                reached.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("{place}: the script did not get there"));
+                cancellation.cancel();
+            }
+            let outcome = ended.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("{place}: nothing stopped the script"));
+            assert_eq!(outcome, (Step::Terminal(reason), false), "{place}");
+        }
+    }
+}
+
+#[test]
+fn a_long_computation_keeps_what_a_script_sees_of_its_coroutines() {
+    let mut runtime = Runtime::new(Limits::default()).unwrap();
+    source(&mut runtime, r#"function run()
+        local function long() local sum = 0 for i = 1, 20000 do sum = sum + i end return sum end
+        local entry, main = coroutine.running()
+        local function state(co) return coroutine.status(co) .. (coroutine.isyieldable() and '+' or '-') end
+        local seen = {tostring(main), state(entry)}
+        local child
+        child = coroutine.create(function(...)
+            long()
+            seen[#seen + 1] = state(entry) .. state(child) .. tostring(coroutine.running() == child) .. select('#', ...)
+            local got = table.pack(coroutine.yield(long(), nil, 'two'))
+            long()
+            seen[#seen + 1] = state(child) .. got.n .. tostring(got[1])
+            coroutine.wrap(function() long() seen[#seen + 1] = state(child) .. state(entry) end)()
+            string.gsub('a', '.', function() long() seen[#seen + 1] = state(child) end)
+            return long()
+        end)
+        local first = table.pack(coroutine.resume(child, 1, nil))
+        long()
+        seen[#seen + 1] = first.n .. tostring(first[1]) .. first[2] .. tostring(first[3]) .. first[4] .. state(child)
+        local last = table.pack(coroutine.resume(child, 'back', nil, nil))
+        seen[#seen + 1] = last.n .. tostring(last[1]) .. last[2] .. state(child)
+        long()
+        seen[#seen + 1] = state(entry) .. tostring(coroutine.running() == entry)
+        return table.concat(seen, ' ')
+    end"#);
+    assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::String(
+        "false running+ normal+running+true2 4true200010000niltwosuspended+ running+3back normal+normal+ running- 2true200010000dead+ running+true".into())));
+}
+
 #[test]
 fn emergency_cancel_retires_scalar_entry_and_source_limits_still_apply() {
     let mut runtime = Runtime::new(Limits { source_bytes: 128, ..Limits::default() }).unwrap();

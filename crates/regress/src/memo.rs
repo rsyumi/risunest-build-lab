@@ -631,6 +631,32 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_that_rests_in_the_middle_of_a_search_notes_nothing_for_another_text() {
+        let mut random = 1_u64;
+        let mut below = |most: u64| {
+            random = random.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (random >> 33) % most
+        };
+        // Lazy loops, greedy ones, and other points that read a group again.
+        for (pattern, text) in [(r"(?:(?:(a*?)(.*?))*\2){2,}", "abaabbbabba"), (r"(?:(?:aa)*(a*?))+?\1$", "abaaaa"),
+            (r"(?:(?:(a*?)b*)*?\1)*$", "bbbabbaaaaabb"), (r"(?:(?:(a*)(.*))+?)+(?:\1\1)?\1", "bbaaabbbaab")] {
+            let (regex, text) = (Pattern::new(pattern, ""), units(text));
+            let expected: Vec<Found> = (0..=text.len()).map(|start| plain(&regex, &text, start, true)).collect();
+            for _ in 0..100 {
+                let mut memo = regex.0.memo(text.len(), Box::new(|_| true)).unwrap();
+                for start in (0..=text.len()).rev() {
+                    // It rests for the first steps, and again after a few notes, when attempts are still open.
+                    let now = memo.now(0);
+                    memo.rest = now + below(40);
+                    memo.cost = START * (memo.units as u64 + 1024) + now / SHARE + memo.saved;
+                    memo.granted = memo.cost + below(6000);
+                    assert_eq!(remembering(&regex, &text, start, true, &mut memo).0, expected[start], "{pattern} from {start}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_lookaround_finds_its_groups_and_a_negative_one_that_reads_its_own_is_made_again() {
         agrees("(?=(a)*)", "", "baaa");
         agrees("(?=(?:(a)|b)*c)[ab]", "", "ababc");
