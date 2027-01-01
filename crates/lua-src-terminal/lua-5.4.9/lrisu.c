@@ -54,7 +54,7 @@ void luaR_due (lua_State *L) {
   }
 }
 
-LUA_API void (lua_risu_checkpoint) (lua_State *L) {
+LUA_API void lua_risu_checkpoint (lua_State *L) {
   luaR_checkpoint(L);
 }
 
@@ -74,8 +74,7 @@ int luaR_checkc (lua_State *L, StkId func, lua_CFunction f) {
     g->risu_permit_ud = NULL;
     return 1;
   }
-  /* 'precallC' and 'finishCcall' poll when the function has returned. */
-  lua_risu_checkpoint(L);
+  lua_risu_pollnow(L);
   return 0;
 }
 

@@ -3,7 +3,7 @@ use super::lua_edit::host_text;
 use crate::native_generation::request_triggers::RequestView;
 use risunest_ir::chat::Role;
 use risunest_ir::{json, Budget, Error as IrError, OwnedVec, Text, Value};
-use risunest_native_lua_experimental::GateArgument;
+use risunest_lua_engine::GateArgument;
 
 /// The modes `axLLMMain` accepts.
 pub(crate) const AUXILIARY_MODES: [&str; 5] = ["emotion", "memory", "otherAx", "submodel", "translate"];

@@ -13,7 +13,7 @@ use risunest_ir::history::{HistoryMask, HistoryRef, HistorySource, Projection};
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
 use risunest_lorebook::{decorators, entry::LoreEntry, scan::{slice_start, LoreMessage}, selector::LoreInput};
-use risunest_native_lua_experimental::{DateRead, Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
+use risunest_lua_engine::{DateRead, Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use risunest_records::history::History;
 use risunest_records::modules::strict_equals;

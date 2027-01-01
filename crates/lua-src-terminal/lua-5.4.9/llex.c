@@ -22,7 +22,6 @@
 #include "llex.h"
 #include "lobject.h"
 #include "lparser.h"
-#include "lrisu.h"
 #include "lstate.h"
 #include "lstring.h"
 #include "ltable.h"

@@ -178,6 +178,9 @@ pub use control::{MatchAbort, MatchBudget, MatchLimits, MatchUsage, ReservationO
 mod cursor;
 mod emit;
 mod exec;
+// Without the searches over UTF-16 every branch is tried.
+#[cfg_attr(not(all(feature = "std", feature = "utf16")), allow(dead_code))]
+mod first;
 #[cfg(all(feature = "std", feature = "utf16"))]
 mod hints;
 mod indexing;
@@ -188,6 +191,11 @@ mod ir;
 #[cfg(not(feature = "utf16"))]
 mod literal;
 mod matchers;
+// Only the searches over UTF-16 with a budget remember.
+#[cfg_attr(not(all(feature = "std", feature = "utf16")), allow(dead_code))]
+mod memo;
+#[cfg(all(feature = "std", feature = "utf16"))]
+pub use memo::{Memo, Room};
 mod optimizer;
 mod parse;
 mod position;
