@@ -6753,8 +6753,8 @@
     {
       "path": "crates/lua-box/src/tests.rs",
       "mode": "100644",
-      "bytes": 39844,
-      "sha256": "5902844998929cc3a881ce052fd8f6d9e4aa1934b37e628812f497980c4ba07b"
+      "bytes": 39955,
+      "sha256": "3b00918816aa2bfdeb33a8b4e39a88ae25d996aa29aee0079d9a94cf51cf3c43"
     },
     {
       "path": "crates/lua-box/src/watch.rs",
