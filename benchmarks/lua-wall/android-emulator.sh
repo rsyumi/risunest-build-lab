@@ -4,11 +4,14 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); export LUA_WALL_GUEST=$(cd "$1" && pwd); mkdir -p "$2"; out=$(cd "$2" && pwd)
 export CARGO_TARGET_DIR=$here/host/target
 cargo build --release --locked --target x86_64-linux-android --manifest-path "$here/host/Cargo.toml" --features loops 2>&1 | tail -3
-image=$(sdkmanager --list_installed 2> /dev/null | grep -o 'system-images;[^ |]*' | head -1)
-echo no | avdmanager create avd -n wall -k "$image" --force > /dev/null
-emulator -avd wall -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 > "$out/emulator.log" 2>&1 &
-adb wait-for-device
-for _ in $(seq 1 120); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 2; done
+export ANDROID_AVD_HOME=${RUNNER_TEMP:-/tmp}/avd; mkdir -p "$ANDROID_AVD_HOME"
+echo no | avdmanager create avd -n wall -k "system-images;android-${ANDROID_EMULATOR_API:-34};google_apis;x86_64" -d pixel_6 --force > /dev/null
+"$ANDROID_HOME/emulator/emulator" -avd wall -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect \
+  -memory 4096 -cores 4 > "$out/emulator.log" 2>&1 < /dev/null &
+booted() { [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; }
+timeout 120 adb wait-for-device || { tail -30 "$out/emulator.log"; exit 1; }
+for _ in $(seq 1 140); do booted && break; sleep 3; done
+booted || { tail -30 "$out/emulator.log"; exit 1; }
 adb push "$CARGO_TARGET_DIR/x86_64-linux-android/release/lua-wall" /data/local/tmp/lua-wall > /dev/null
 adb shell 'chmod 755 /data/local/tmp/lua-wall; /data/local/tmp/lua-wall android-emulator /data/local/tmp/wall/result.jsonl; echo "exit $?"'
 adb pull /data/local/tmp/wall/result.jsonl "$out/android-emulator.jsonl" > /dev/null

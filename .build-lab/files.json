@@ -831,8 +831,8 @@
     {
       "path": "benchmarks/lua-wall/android-emulator.sh",
       "mode": "100755",
-      "bytes": 1301,
-      "sha256": "114347b0c8e36f553d0ddf4b9e88707d8867b71ad9f6c305a1c16be0663b328c"
+      "bytes": 1589,
+      "sha256": "e6c072c92e1137f94d9e5226d68eb5f1f757c08e42d369018a0ee62ecbd6c41c"
     },
     {
       "path": "benchmarks/lua-wall/build-guest.sh",
