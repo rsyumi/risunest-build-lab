@@ -1266,7 +1266,7 @@ fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     };
     let reply = call("return table.concat({ surface, tostring(pcall(collectgarbage)), tostring(pcall(collectgarbage, 'collect')) }, '|')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("|true|true|true")), "{reply:?}");
-    let dumped = if lua_engines::packed(lua_engines::engine()) { "true|\u{1b}Lua" } else { "false|unab" };
+    let dumped = if lua_engines::engine().about().isolated { "true|\u{1b}Lua" } else { "false|unab" };
     for (function, expected) in [("onStart", dumped), ("rawequal", "false|unab")] {
         let reply = call(&format!("local ok, message = pcall(string.dump, {function}) return tostring(ok) .. '|' .. message:sub(1, 4)"));
         assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some(expected)), "{function}: {reply:?}");
@@ -1289,7 +1289,7 @@ fn started(host: &mut LuaHost, code: &str) -> String {
 #[test]
 fn a_packed_script_runs_in_a_later_call_unless_the_engine_shares_the_memory_of_the_app() {
     let mut host = host();
-    if !lua_engines::packed(lua_engines::engine()) {
+    if !lua_engines::engine().about().isolated {
         let code = "function onStart(id) local ok, message = load('\\27LuaT') return tostring(ok) .. '|' .. message end";
         assert_eq!(started(&mut host, code), "nil|attempt to load a binary chunk (mode is 't')");
         return;
@@ -1328,7 +1328,7 @@ fn a_packed_script_runs_in_a_later_call_unless_the_engine_shares_the_memory_of_t
 // Lua runs a damaged package as it is. What becomes of it is the matter of this script alone.
 #[test]
 fn a_damaged_package_ends_its_script_alone_and_the_next_call_gets_a_new_engine() {
-    if !lua_engines::packed(lua_engines::engine()) { return; }
+    if !lua_engines::engine().about().isolated { return; }
     let another = "calls = 0 function onStart(id) calls = calls + 1 return tostring(calls) end";
     let code = |damage: &str| format!("calls = 0
         function onStart(id)
