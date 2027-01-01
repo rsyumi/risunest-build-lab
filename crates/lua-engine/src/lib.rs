@@ -30,7 +30,7 @@ pub enum Language { Lua54 }
 pub enum MemoryCount {
     /// The live heap of the script, which also shrinks while the runtime is open.
     Heap,
-    /// All memory the runtime holds, which it gives back when it closes.
+    /// All memory the runtime holds. It can give some of it back between two runs.
     Whole,
 }
 
