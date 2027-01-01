@@ -79,6 +79,8 @@ pub enum Insn {
     /// If it fails to match, jump to secondary.
     Alt {
         secondary: JumpTarget,
+        /// The characters that each branch can start with, as `first::bit`s.
+        starts: [u64; 2],
     },
 
     /// Enter a capture group.
