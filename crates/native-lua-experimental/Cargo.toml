@@ -5,12 +5,7 @@ edition = "2021"
 publish = false
 license-file = "../../LICENSE"
 
-[features]
-# `open_packed`, for a build that runs inside walls of its own. Never for a build that shares the process of the app.
-packed = []
-
 [dependencies]
-risunest-lua-engine = { path = "../lua-engine" }
 mlua = { version = "=0.12.2", features = ["lua54", "vendored", "serde"] }
 serde_json = "1.0.151"
 serde = "=1.0.229"

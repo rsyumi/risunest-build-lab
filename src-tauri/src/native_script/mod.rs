@@ -7,7 +7,6 @@ mod lua_scalar_adapter;
 mod lua_scalar_adapter_tests;
 
 mod lua_edit;
-mod lua_engines;
 #[cfg(test)]
 mod lua_edit_tests;
 

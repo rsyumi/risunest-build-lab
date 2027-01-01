@@ -22,8 +22,6 @@ pub(crate) struct SearchHints {
     /// Where every match starts because of a `^`.
     pub line_start: Option<LineStart>,
     pub leading_loop: Option<LeadingLoop>,
-    /// The characters that a match can start with, as `first::bit`s.
-    pub starts: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -255,7 +253,7 @@ impl LeadingLoop {
                     let body = one_character(insns, ip + 1, fields.exit as IP - 1)?;
                     return Some(Self { before, body });
                 }
-                &Insn::Alt { secondary, .. } => branch_end(insns, secondary as IP)?,
+                &Insn::Alt { secondary } => branch_end(insns, secondary as IP)?,
                 _ => ip + 1,
             };
             before.push(one_character(insns, ip, end)?);
@@ -289,7 +287,7 @@ fn one_character(insns: &[Insn], ip: IP, end: IP) -> Option<Vec<IP>> {
                 found.push(ip);
                 ip += 1;
             }
-            &Insn::Alt { secondary, .. } => {
+            &Insn::Alt { secondary } => {
                 let meet = branch_end(insns, secondary as IP)?;
                 parts.extend([(ip + 1, secondary as IP - 1), (secondary as IP, meet)]);
                 ip = meet;
@@ -333,7 +331,7 @@ fn needed(insns: &[Insn], mut ip: IP, end: IP, lists: bool) -> (Vec<Vec<Literal>
                 | Insn::BackRef { .. }) => Some(ip + 1),
             Some(Insn::Loop1CharBody { .. }) => Some(ip + 2),
             Some(Insn::EnterLoop(fields)) => Some(fields.exit as IP),
-            Some(&Insn::Alt { secondary, .. }) => {
+            Some(&Insn::Alt { secondary }) => {
                 let meet = branch_end(insns, secondary as IP);
                 if lists { (list, first) = meet.and_then(|meet| one_of(insns, ip, meet)).unzip(); }
                 meet
@@ -364,7 +362,7 @@ fn one_of(insns: &[Insn], ip: IP, end: IP) -> Option<(Vec<Literal>, Option<Vec<L
     while let Some((ip, end)) = parts.pop() {
         if found.len() + parts.len() >= MAX_LITERALS { return None; }
         match insns[..end].get(ip) {
-            Some(&Insn::Alt { secondary, .. }) if branch_end(insns, secondary as IP) == Some(end) => {
+            Some(&Insn::Alt { secondary }) if branch_end(insns, secondary as IP) == Some(end) => {
                 parts.extend([(ip + 1, secondary as IP - 1), (secondary as IP, end)]);
             }
             _ => {
@@ -394,12 +392,12 @@ fn line_start(insns: &[Insn]) -> Option<LineStart> {
 }
 
 impl SearchHints {
-    pub fn new(insns: &[Insn], starts: u64) -> Self {
+    pub fn new(insns: &[Insn]) -> Self {
         let (literals, first) = needed(insns, 0, insns.len(), true);
         let starts_with_literal = first.is_some() && first.as_ref() == literals.first();
         Self { literals: literals.into_iter().map(Choice::new).collect(), starts_with_literal,
             first: first.filter(|_| !starts_with_literal).map(Choice::new), line_start: line_start(insns),
-            leading_loop: LeadingLoop::new(insns), starts }
+            leading_loop: LeadingLoop::new(insns) }
     }
 
     pub fn heap_size(&self) -> usize {

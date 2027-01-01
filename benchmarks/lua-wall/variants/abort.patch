@@ -1,0 +1,12 @@
+diff --git a/benchmarks/lua-wall/guest/Cargo.toml b/benchmarks/lua-wall/guest/Cargo.toml
+index 643b8f383..20e4143c3 100644
+--- a/benchmarks/lua-wall/guest/Cargo.toml
++++ b/benchmarks/lua-wall/guest/Cargo.toml
+@@ -16,6 +16,7 @@ risunest-native-lua-experimental = { path = "../../../crates/native-lua-experime
+ opt-level = 3
+ lto = "fat"
+ codegen-units = 1
++panic = "abort"
+ debug = false
+ 
+ [patch.crates-io]

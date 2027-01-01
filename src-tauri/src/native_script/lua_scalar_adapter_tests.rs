@@ -2,7 +2,7 @@ use super::access::{AccessPool, Error, Exposure, FinishMode, Limits as StoreLimi
     ScriptStoreAccess, SegmentStatus};
 use super::lua_scalar_adapter::{HandlerResult, Outcome, Permissions, Progress, ScalarAdapter};
 use crate::persistent_store::{lww, script_access::Target, CheckpointMode, ConversationMutation, PersistentStore, WorkingSetCommit};
-use risunest_lua_engine::{Cancellation, Limits, Scalar, Terminal, ValueLimits};
+use risunest_native_lua_experimental::{Cancellation, Limits, Scalar, Terminal, ValueLimits};
 use serde_json::{json, Value};
 use std::{cell::RefCell, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
@@ -50,7 +50,8 @@ fn scope(store: &Rc<RefCell<PersistentStore>>, pool: &AccessPool, exposure: Expo
     (Rc::new(ScriptStoreAccess::open(&store, target, store.revision().unwrap(), owner.clone(), exposure, pool).unwrap()), owner)
 }
 
-fn adapter(source: &str) -> ScalarAdapter { ScalarAdapter::initialize(source, Limits::default(), Duration::from_secs(5)).unwrap() }
+fn limits() -> Limits { Limits { instructions_per_slice: 100_000, ..Limits::default() } }
+fn adapter(source: &str) -> ScalarAdapter { ScalarAdapter::initialize(source, limits(), Duration::from_secs(5)).unwrap() }
 fn conversation(store: &Rc<RefCell<PersistentStore>>) -> Value {
     store.borrow().read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value
 }
@@ -63,7 +64,7 @@ fn run(adapter: &mut ScalarAdapter, mut progress: Progress) -> Outcome {
     for _ in 0..10_000 {
         match progress { Progress::Finished(outcome) => return outcome, Progress::Suspended => progress = adapter.step() }
     }
-    panic!("Lua adapter exceeded its bound of yields");
+    panic!("Lua adapter exceeded scheduler bound");
 }
 
 fn call(adapter: &mut ScalarAdapter, access: &Rc<ScriptStoreAccess>, store: &Rc<RefCell<PersistentStore>>, name: &str) -> Outcome {
@@ -168,7 +169,7 @@ fn gsub_sort_and_metamethod_callbacks_execute_synchronously_against_the_store() 
 }
 
 #[test]
-fn explicit_owner_flush_does_not_publish_staged_messages_or_follow_plain_yields() {
+fn explicit_owner_flush_does_not_publish_staged_messages_or_follow_scheduler_yields() {
     let (_directory, store) = fixture(); let pool = AccessPool::new(store_limits()).unwrap();
     let (access, _) = scope(&store, &pool, Exposure::Full);
     let mut adapter = adapter("function run(id) setChatVar(id,'score','first'); setChat(id,0,'staged'); coroutine.yield(); setChatVar(id,'score','second'); return getChatData(id,0) end");
@@ -284,7 +285,7 @@ fn every_ordinary_exit_releases_permit_and_unsupported_host_does_not_replay() {
 
 #[test]
 fn initialization_host_access_fails_and_source_is_not_rerun_per_handler() {
-    assert!(ScalarAdapter::initialize("getChatVar('id','key')", Limits::default(), Duration::from_secs(5)).is_err());
+    assert!(ScalarAdapter::initialize("getChatVar('id','key')", limits(), Duration::from_secs(5)).is_err());
     let (_directory, store) = fixture(); let pool = AccessPool::new(store_limits()).unwrap();
     let (access, _) = scope(&store, &pool, Exposure::Full);
     for suffix in ["", "return function() end", "return {nested=function() end}"] {
@@ -300,7 +301,7 @@ fn invocation_exhaustion_rejects_before_creating_a_permit_or_replaying_effects()
     let (access, _) = scope(&store, &pool, Exposure::Full);
     let mut adapter = ScalarAdapter::with_invocation_limit(
         "n=0; function run(id) n=n+1; setChatVar(id,'count',tostring(n)); return n end",
-        Limits::default(), Duration::from_secs(5), 2).unwrap();
+        limits(), Duration::from_secs(5), 2).unwrap();
     returned(call(&mut adapter, &access, &store, "run"), Scalar::Number(1.0));
     returned(call(&mut adapter, &access, &store, "run"), Scalar::Number(2.0));
     assert!(matches!(adapter.begin("run", access.clone(), store.clone(), Permissions::Safe, false, Cancellation::default()),
@@ -314,7 +315,7 @@ fn invocation_exhaustion_rejects_before_creating_a_permit_or_replaying_effects()
 fn unsupported_scalar_values_and_tiny_limits_preserve_prior_store_effects() {
     let (_directory, store) = fixture(); let pool = AccessPool::new(store_limits()).unwrap();
     let (access, _) = scope(&store, &pool, Exposure::Full);
-    let settings = Limits { values: ValueLimits { utf8_bytes: 32, nodes: 4, ..ValueLimits::default() }, ..Limits::default() };
+    let settings = Limits { values: ValueLimits { utf8_bytes: 32, nodes: 4, ..ValueLimits::default() }, ..limits() };
     let mut adapter = ScalarAdapter::initialize(r#"function run(id)
         setChatVar(id,'prefix','kept')
         assert(not pcall(setChatVar,id,'nil',nil))

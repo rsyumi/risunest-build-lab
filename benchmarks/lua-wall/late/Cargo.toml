@@ -1,0 +1,20 @@
+[package]
+name = "lua-late"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+risunest-lua-engine = { path = "../../../crates/lua-engine" }
+risunest-lua-box = { path = "../../../crates/lua-box" }
+risunest-native-lua-experimental = { path = "../../../crates/native-lua-experimental" }
+
+[profile.release]
+opt-level = 3
+
+[patch.crates-io]
+lua-src = { path = "../../../crates/lua-src-terminal" }
+mlua-sys = { path = "../../../crates/mlua-sys-terminal" }
+mlua = { path = "../../../crates/mlua-terminal" }
+
+[workspace]
