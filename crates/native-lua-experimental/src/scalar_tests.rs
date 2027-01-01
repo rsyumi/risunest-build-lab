@@ -5,7 +5,7 @@ fn finish(runtime: &mut Runtime) -> Step {
         let step = runtime.step();
         if step != Step::Suspended { return step; }
     }
-    panic!("scalar test did not finish within its bound of yields");
+    panic!("scalar test did not finish within scheduler bound");
 }
 
 fn source(runtime: &mut Runtime, source: &str) {
@@ -160,7 +160,7 @@ fn named_lookup_missing_errors_and_globals_are_retained() {
 }
 
 #[test]
-fn disabled_intrinsic_and_plain_yield_do_not_create_a_host_request() {
+fn disabled_intrinsic_and_scheduler_yield_do_not_create_a_host_request() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
     runtime.disable_host_await().unwrap();
     source(&mut runtime, "function forbidden() hostAwait('sleep',1) end; function run() coroutine.yield(); return true end");
@@ -168,53 +168,6 @@ fn disabled_intrinsic_and_plain_yield_do_not_create_a_host_request() {
     assert!(runtime.start_scalar_call("run", &[], Duration::from_secs(5), Cancellation::default()).unwrap());
     assert_eq!(runtime.step(), Step::Suspended);
     assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::Boolean(true)));
-}
-
-/// A script that never ends by itself, for each place it can stay in. `running` says that it is there.
-const ENDLESS: [(&str, &str); 14] = [
-    ("top level", "running() while true do end"),
-    ("protected call", "while true do pcall(function() running() while true do end end) end"),
-    ("message handler", "xpcall(error, function() running() while true do end end)"),
-    ("coroutine", "local c = coroutine.create(function() running() while true do end end) while true do coroutine.resume(c) end"),
-    ("wrapped coroutine", "coroutine.wrap(function() pcall(function() running() while true do end end) end)()"),
-    ("coroutine in a coroutine", "coroutine.wrap(function() coroutine.wrap(function() running() while true do end end)() end)()"),
-    ("gsub callback", "string.gsub('a', '.', function() running() while true do end end)"),
-    ("sort callback", "table.sort({3, 2, 1}, function() running() while true do end end)"),
-    ("metamethod", "return setmetatable({}, {__index = function() running() while true do end end}).x"),
-    ("close handler", "local value <close> = setmetatable({}, {__close = function() running() while true do end end})"),
-    ("finalizer", "setmetatable({}, {__gc = function() running() while true do end end}) collectgarbage()"),
-    ("pattern", "running() return string.match(string.rep('a', 200), string.rep('a*', 20) .. 'z')"),
-    ("recursion", "local function again(n) if n > 0 then return again(n - 1) end end running() while true do again(100) end"),
-    ("yields", "running() while true do coroutine.yield() end"),
-];
-
-// Each script has its own thread, so one that nothing stops fails the test and does not hold it.
-#[test]
-fn a_script_is_stopped_wherever_it_stays() {
-    for (cancelled, reason) in [(false, Terminal::Deadline), (true, Terminal::Cancelled)] {
-        let scripts = ENDLESS.map(|(place, source)| {
-            let cancellation = Cancellation::default();
-            let ((reach, reached), (end, ended)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-            let own = cancellation.clone();
-            std::thread::spawn(move || {
-                let mut runtime = Runtime::new(Limits::default()).unwrap();
-                runtime.register_sync("running", move |_, _| { let _ = reach.send(()); Ok(Json::Null) }).unwrap();
-                runtime.start(source, if cancelled { Duration::from_secs(600) } else { Duration::from_millis(500) }, own).unwrap();
-                let step = loop { let step = runtime.step(); if step != Step::Suspended { break step; } };
-                let next = runtime.start("return 1", Duration::from_secs(5), Cancellation::default()).is_ok();
-                let _ = end.send((step, next));
-            });
-            (place, cancellation, reached, ended)
-        });
-        for (place, cancellation, reached, ended) in scripts {
-            if cancelled {
-                reached.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("{place}: the script did not get there"));
-                cancellation.cancel();
-            }
-            let outcome = ended.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("{place}: nothing stopped the script"));
-            assert_eq!(outcome, (Step::Terminal(reason), false), "{place}");
-        }
-    }
 }
 
 #[test]

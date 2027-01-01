@@ -19,7 +19,7 @@ use conversion::Conversion;
 use scalar::ScalarConversion;
 pub use scalar::{Scalar, ScalarReturn};
 pub use mlua::{Error as LuaError, MemoryBudget, Result as LuaResult};
-use mlua::{Lua, LuaOptions, MultiValue, StdLib, Thread, TerminalReason, UserData, Value};
+use mlua::{HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Thread, TerminalReason, UserData, Value, VmState};
 use mlua::thread::ThreadStatus;
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
@@ -87,12 +87,13 @@ impl Default for ValueLimits {
 pub struct Limits {
     pub memory_bytes: usize,
     pub source_bytes: usize,
+    pub instructions_per_slice: u32,
     pub values: ValueLimits,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory_bytes: 16 * 1024 * 1024, source_bytes: 256 * 1024, values: ValueLimits::default() }
+        Self { memory_bytes: 16 * 1024 * 1024, source_bytes: 256 * 1024, instructions_per_slice: 1000, values: ValueLimits::default() }
     }
 }
 
@@ -107,7 +108,6 @@ impl UserData for HostRequest {}
 
 #[derive(Debug, PartialEq)]
 pub enum Step {
-    /// The script yielded a plain value from its entry coroutine. The next `step` resumes it.
     Suspended,
     Awaiting(HostRequest),
     Complete(Json),
@@ -306,7 +306,7 @@ impl Runtime {
 
     /// Attach the shared allowance before installing any script or host modules.
     pub fn with_memory_budget(limits: Limits, budget: Option<Arc<dyn MemoryBudget>>) -> mlua::Result<Self> {
-        if limits.memory_bytes == 0 || limits.source_bytes == 0
+        if limits.instructions_per_slice == 0 || limits.memory_bytes == 0 || limits.source_bytes == 0
             || limits.values.nodes == 0 || limits.values.utf8_bytes == 0 || limits.values.depth == 0 {
             return Err(mlua::Error::runtime("limits must be positive"));
         }
@@ -342,6 +342,20 @@ impl Runtime {
         let budget = Rc::new(RefCell::new(None::<Budget>));
         let entry = Rc::new(Cell::new(0_usize));
         let panicked = Rc::new(Cell::new(false));
+        let hook_entry = entry.clone();
+        let hook_panicked = panicked.clone();
+        lua.set_global_hook(
+            HookTriggers::new().every_nth_instruction(limits.instructions_per_slice),
+            move |lua, _| guarded(lua, &hook_panicked, || {
+                // A hook yield in a child coroutine is visible to Lua resume/wrap.
+                // Only the entry can suspend invisibly back to the Rust scheduler.
+                Ok(if lua.current_thread().to_pointer() as usize == hook_entry.get() {
+                    VmState::Yield
+                } else {
+                    VmState::Continue
+                })
+            }),
+        )?;
         let request_entry = entry.clone();
         let request_panicked = panicked.clone();
         let sequence = Cell::new(0_u64);
@@ -790,8 +804,7 @@ impl Runtime {
         Step::Terminal(reason)
     }
 
-    /// Runs until the script yields, asks the host, ends, or its deadline or
-    /// cancellation stops it. Poll while a host request is pending. Never
+    /// Poll after scheduler yields and while a host request is pending. Never
     /// resume an expired/cancelled VM, including when its host reply arrives late.
     pub fn step(&mut self) -> Step {
         if let Some(reason) = self.terminal() { return self.retire(reason); }

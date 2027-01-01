@@ -5,7 +5,7 @@ fn finish(runtime: &mut Runtime) -> Step {
         let step = runtime.step();
         if step != Step::Suspended { return step; }
     }
-    panic!("Wasmoon profile test did not finish within its bound of yields");
+    panic!("Wasmoon profile test did not finish within scheduler bound");
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn a_host_panic_retires_the_vm_even_when_card_code_catches_it() {
 /// recorder in `benchmarks/rust-core-oracles/lua-promises.oracle.test.ts`.
 fn recorded_script(prefix: &str, code: &str) -> Json {
     let line_ends = |text: &str| text.replace("\r\n", "\n");
-    let limits = Limits { memory_bytes: 64 << 20, source_bytes: 1 << 20,
+    let limits = Limits { memory_bytes: 64 << 20, source_bytes: 1 << 20, instructions_per_slice: 1000,
         values: ValueLimits { depth: 128, nodes: 1 << 20, utf8_bytes: 16 << 20 } };
     let mut runtime = Runtime::new(limits).unwrap();
     runtime.install_wasmoon_profile(&[("json", &line_ends(include_str!("../../../public/lua/json.lua")))]).unwrap();
