@@ -564,7 +564,7 @@ impl Regex {
     pub fn find_first_from_utf16_controlled<'r>(&'r self, text: &[u16], start: usize,
         budget: &mut crate::MatchBudget<'_>,
     ) -> Result<Option<ControlledMatch<'r>>, crate::MatchAbort> {
-        classicalbacktrack::find_first_controlled(&self.cr, Utf16Input::new(text, self.cr.flags.unicode), start, false, budget, None)
+        classicalbacktrack::find_first_controlled(&self.cr, Utf16Input::new(text, self.cr.flags.unicode), start, false, budget)
     }
 
     /// Controlled first-match search preserving individual UCS-2 code units.
@@ -573,7 +573,7 @@ impl Regex {
     pub fn find_first_from_ucs2_controlled<'r>(&'r self, text: &[u16], start: usize,
         budget: &mut crate::MatchBudget<'_>,
     ) -> Result<Option<ControlledMatch<'r>>, crate::MatchAbort> {
-        classicalbacktrack::find_first_controlled(&self.cr, Ucs2Input::new(text, self.cr.flags.unicode), start, false, budget, None)
+        classicalbacktrack::find_first_controlled(&self.cr, Ucs2Input::new(text, self.cr.flags.unicode), start, false, budget)
     }
 
     /// [`Self::find_first_from_utf16_controlled`] that only tries a match starting at `start`, as a sticky search does.
@@ -581,7 +581,7 @@ impl Regex {
     pub fn find_at_utf16_controlled<'r>(&'r self, text: &[u16], start: usize,
         budget: &mut crate::MatchBudget<'_>,
     ) -> Result<Option<ControlledMatch<'r>>, crate::MatchAbort> {
-        classicalbacktrack::find_first_controlled(&self.cr, Utf16Input::new(text, self.cr.flags.unicode), start, true, budget, None)
+        classicalbacktrack::find_first_controlled(&self.cr, Utf16Input::new(text, self.cr.flags.unicode), start, true, budget)
     }
 
     /// [`Self::find_first_from_ucs2_controlled`] that only tries a match starting at `start`, as a sticky search does.
@@ -589,22 +589,7 @@ impl Regex {
     pub fn find_at_ucs2_controlled<'r>(&'r self, text: &[u16], start: usize,
         budget: &mut crate::MatchBudget<'_>,
     ) -> Result<Option<ControlledMatch<'r>>, crate::MatchAbort> {
-        classicalbacktrack::find_first_controlled(&self.cr, Ucs2Input::new(text, self.cr.flags.unicode), start, true, budget, None)
-    }
-
-    /// A memory of the failed attempts for searches in a text of `units` units, `None` where it gets no room.
-    #[cfg(all(feature = "std", feature = "utf16"))]
-    pub fn memo(&self, units: usize, room: crate::Room) -> Option<crate::Memo> { crate::Memo::new(&self.cr, units, room) }
-
-    /// The controlled searches, anchored or not, by code point with `unicode`. They neither repeat an attempt that `memo`
-    /// knows nor keep a new one from it, which costs an ordinary search more than it saves. [`Self::memo`] of this regex
-    /// has made `memo`, and each search with it is in the same text.
-    #[cfg(all(feature = "std", feature = "utf16"))]
-    pub fn find_with_memo<'r>(&'r self, text: &[u16], start: usize, anchored: bool, unicode: bool, memo: &mut crate::Memo,
-        budget: &mut crate::MatchBudget<'_>,
-    ) -> Result<Option<ControlledMatch<'r>>, crate::MatchAbort> {
-        if unicode { classicalbacktrack::find_first_controlled(&self.cr, Utf16Input::new(text, self.cr.flags.unicode), start, anchored, budget, Some(memo)) }
-            else { classicalbacktrack::find_first_controlled(&self.cr, Ucs2Input::new(text, self.cr.flags.unicode), start, anchored, budget, Some(memo)) }
+        classicalbacktrack::find_first_controlled(&self.cr, Ucs2Input::new(text, self.cr.flags.unicode), start, true, budget)
     }
 
     /// An estimate of the heap the compiled program holds: its instructions, bracket intervals and group names.

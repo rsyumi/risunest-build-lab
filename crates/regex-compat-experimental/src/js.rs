@@ -7,7 +7,7 @@
 use regress::{backends, Flags, Regex};
 use std::ops::Range;
 
-pub use regress::{MatchAbort, MatchBudget, MatchLimits, MatchUsage, Memo, Room};
+pub use regress::{MatchAbort, MatchBudget, MatchLimits, MatchUsage};
 
 type Groups = Vec<Option<Range<usize>>>;
 
@@ -90,17 +90,6 @@ impl JsRegex {
         let found = if self.unicode { self.regex.find_at_utf16_controlled(input, start, budget)? }
             else { self.regex.find_at_ucs2_controlled(input, start, budget)? };
         Ok(found.map(groups))
-    }
-
-    /// A memory of the failed attempts for [`Self::find_with_memo`] in an input of `units` units, `None` where it gets no
-    /// room.
-    pub fn memo(&self, units: usize, room: Room) -> Option<Memo> { self.regex.memo(units, room) }
-
-    /// [`Self::find_from`], or [`Self::find_at`] with `anchored`, with the memory that this pattern has made for `input`. It
-    /// takes each attempt once, over all searches with that memory.
-    pub fn find_with_memo(&self, input: &[u16], start: usize, anchored: bool, memo: &mut Memo, budget: &mut MatchBudget<'_>)
-        -> Result<Option<Groups>, MatchAbort> {
-        Ok(self.regex.find_with_memo(input, start, anchored, self.unicode, memo, budget)?.map(groups))
     }
 }
 

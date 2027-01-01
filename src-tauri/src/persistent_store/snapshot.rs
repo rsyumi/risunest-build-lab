@@ -1,5 +1,4 @@
 use super::portable::GenerationReader;
-use super::kept::{KeptConnections, ReaderConnection};
 use super::later_checkpoint::LaterCheckpoint;
 use super::record_fields::{RecordFamily, RecordOwner};
 use super::snapshot_archive::Archive;
@@ -43,7 +42,6 @@ pub(crate) struct ActiveReaderRegistry {
     detached_asset_roots: Mutex<HashMap<String, AssetRootSet>>,
     /// Set for a library that the app holds open. Every store and reader of it shares this registry.
     pub(super) later_checkpoint: OnceLock<Arc<LaterCheckpoint>>,
-    pub(super) kept: KeptConnections,
 }
 
 impl ActiveReaderRegistry {
@@ -130,7 +128,7 @@ impl Drop for DeferredAssetInventory {
 }
 
 pub(crate) struct RevisionReadLease {
-    pub(crate) connection: ReaderConnection,
+    pub(crate) connection: Connection,
     pub(crate) target: ReadTarget,
     lease: String,
     repository_root: PathBuf,
@@ -503,7 +501,7 @@ pub(super) fn acquire_revision(
     active_readers: Arc<ActiveReaderRegistry>,
 ) -> StoreResult<(String, RevisionReadLease)> {
     let repository_root = repository_root_from_database_path(database_path)?;
-    let connection = ReaderConnection::begin(database_path, &active_readers)?;
+    let connection = open_revision_reader(database_path)?;
     #[cfg(test)]
     let acquired_at = Instant::now();
     let target = (|| -> StoreResult<ReadTarget> {
