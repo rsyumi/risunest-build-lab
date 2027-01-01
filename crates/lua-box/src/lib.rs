@@ -24,6 +24,8 @@ const CHECK: usize = 256 << 20;
 /// An engine rests after it took more memory than this, and than it held before. The second keeps the work for it in
 /// proportion, as the collector of Lua does.
 const REST: usize = 8 << 20;
+/// The time for a rest. A script can have code for the end of its objects, which runs then.
+const RESTING: Duration = Duration::from_secs(5);
 
 struct Boxed;
 
@@ -155,9 +157,9 @@ impl Opened {
     fn rested(&mut self, guest: Guest) -> Option<Guest> {
         let host = guest.host();
         if host.held() > self.held + REST.max(self.held) {
-            ask(&guest, SETUP, &Cancellation::default(), operation::COLLECT, |_| (), |_| Ok(())).ok()?;
+            ask(&guest, RESTING, &Cancellation::default(), operation::COLLECT, |out| wire::put_duration(out, RESTING), |_| Ok(())).ok()?;
             host.resting.set(true);
-            host.send(operation::REST, |_| ())?;
+            ask(&guest, RESTING, &Cancellation::default(), operation::REST, |_| (), |_| Ok(())).ok()?;
             host.resting.set(false);
             self.held = host.held();
         }

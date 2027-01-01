@@ -11,8 +11,6 @@ const NEAR: usize = 64;
 const SCRATCH: usize = 4096;
 /// Buffers above this size are not kept for the next message.
 const KEPT: usize = 64 << 10;
-/// The time for what a script does at the end of its objects.
-const COLLECTION: Duration = Duration::from_secs(5);
 
 extern "C" {
     /// Asks the app. The message is read before anything else happens. An answer that fits goes to `out`. A longer one waits
@@ -149,7 +147,7 @@ fn run(running: Running<'_>) -> Result<risunest_lua_engine::Outcome, Error> {
     })
 }
 
-fn collect() -> Result<(), Error> { RUNTIME.with_borrow_mut(|runtime| runtime.as_mut().expect("an open engine").collect(COLLECTION)) }
+fn collect(time: Duration) -> Result<(), Error> { RUNTIME.with_borrow_mut(|runtime| runtime.as_mut().expect("an open engine").collect(time)) }
 
 fn answer<T: 'static>(value: T, put: for<'t, 's> fn(&mut Writer<'t, 's>, &'t T)) -> u64 {
     let value = Box::new(value);
@@ -201,8 +199,8 @@ pub extern "C" fn box_call(work: u32, count: usize) -> u64 {
             more
         }
         operation::TEXT => sink(|sink| sink.text(unsafe { std::str::from_utf8_unchecked(&space) })),
-        operation::COLLECT => answer(collect(), |out, done| wire::put_answer(out, done, |_, ()| ())),
-        operation::REST => { space::put_aside(); 0 }
+        operation::COLLECT => { let done = collect(read.finish(wire::duration).expect("a time")); answer(done, |out, done| wire::put_answer(out, done, |_, ()| ())) }
+        operation::REST => { space::put_aside(); answer(Ok(()), |out, done: &Result<(), Error>| wire::put_answer(out, done, |_, ()| ())) }
         _ => panic!("unknown work"),
     }
 }
