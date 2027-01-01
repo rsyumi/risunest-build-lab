@@ -167,7 +167,7 @@ pub fn garbage_makes_room_for_a_long_text(engine: &dyn Engine) {
             for i = 1, garbage do string.rep('x', 1 << 20) end
             assert(#string.rep('y', 6 << 20) == 6 << 20)
         end
-        collectgarbage()
+        for i = 1, 4 do collectgarbage() end
         return #kept == 20 and ended == 20
     end"), done());
 }

@@ -6675,8 +6675,8 @@
     {
       "path": "crates/lua-engine/tests/contract/calls.rs",
       "mode": "100644",
-      "bytes": 14271,
-      "sha256": "998518b232caa4d9fe4d3595ac40ca28be307d3f89b67c35aec5880c62f16cf7"
+      "bytes": 14291,
+      "sha256": "210a63a1c30525defb9d7f9394a18241d36f120fd2d700a36d1629f44cb51b96"
     },
     {
       "path": "crates/lua-engine/tests/contract/functions.rs",
