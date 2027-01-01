@@ -38,7 +38,8 @@ pub(crate) struct LuaThreadConfig {
     /// The limits of each engine; `memory_bytes` is its Lua heap.
     pub limits: Limits,
     pub deadlines: Deadlines,
-    /// `scriptingEngineCacheEntries`: at most this many idle engines stay cached, each up to `limits.memory_bytes`.
+    /// `scriptingEngineCacheEntries`: at most this many idle engines stay cached. What they hold counts against the
+    /// allowance of all engines, which drops the oldest when another one needs the room.
     pub capacity: usize,
 }
 

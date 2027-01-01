@@ -2047,6 +2047,7 @@ impl Engine {
             (Err(lua::Error::Syntax(message)), Start::Load(_)) => Run::Failed(diagnostic(&message)),
             (Ok(_), _) => self.fault("an answer to another question"),
             (Err(lua::Error::Fault(what)), _) => self.fault(&what),
+            (Err(lua::Error::Memory), _) => Run::Stopped(lua::MEMORY_LABEL.into()),
             (Err(_), _) => Run::Stopped("lua-edit-limit".into()),
         };
         Ok(run)

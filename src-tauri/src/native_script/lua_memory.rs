@@ -1,5 +1,7 @@
 //! The two Lua worker pools share one allowance. Allocation only locks the idle
 //! list under pressure. Each Lua state is dropped on its own pinned worker.
+//! An engine that counts all memory it holds ([`risunest_lua_engine::MemoryCount::Whole`]) gives nothing back before
+//! that, so an idle one stands here with the most it ever needed.
 use super::{Command, EngineKey, Worker};
 use risunest_lua_engine::MemoryBudget;
 use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak, mpsc,
@@ -187,7 +189,7 @@ pub(super) fn shared() -> &'static Arc<Memory> {
     MEMORY.get_or_init(|| Memory::new(u64::from(DEFAULT_MIB) * MIB))
 }
 
-/// One pinned worker owns the heap and updates its live byte count. Only
+/// One pinned worker owns the engine and updates its byte count. Only
 /// unused credit can be reclaimed by another worker, before evicting any VM.
 #[repr(align(64))]
 pub(super) struct Account {

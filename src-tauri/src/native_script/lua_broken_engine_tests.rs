@@ -159,6 +159,7 @@ fn a_broken_engine_ends_its_script_alone_and_the_next_call_gets_a_new_one() {
     let stopped = || CallStatus::Stopped("lua-engine-fault".into());
     let cases = [
         ("fault", ending(|_| Err(Error::Fault("memory access out of bounds".into()))), stopped()),
+        ("memory", ending(|_| Err(Error::Memory)), CallStatus::Stopped("lua-memory".into())),
         // Nobody stopped the send, and the time is not over.
         ("cancelled", ending(|_| Ok(Outcome::Terminal(Terminal::Cancelled))), stopped()),
         ("deadline", ending(|_| Ok(Outcome::Terminal(Terminal::Deadline))), stopped()),

@@ -1,6 +1,6 @@
 //! How values cross between a script and the app.
 use super::*;
-use risunest_lua_engine::{js_string_units, Held, HistoryReader, HistoryReturn, NumberArgument, PreparedHistory, ScalarReturn, ValueEvent,
+use risunest_lua_engine::{js_string_units, Held, HistoryEvent, HistoryReader, HistoryReturn, NumberArgument, PreparedHistory, ScalarReturn, ValueEvent,
     ValueLimits, ValueVisitor, VariableReturn, VariableValue, LIMIT_LABEL, MEMORY_LABEL};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
@@ -260,15 +260,21 @@ pub fn the_app_admits_what_it_holds(engine: &dyn Engine) {
 
 pub fn results_too_large_for_the_memory_end_the_script(engine: &dyn Engine) {
     let large = || "x".repeat(6 << 20);
-    for function in [
-        Function::scalars(move |_| Ok(ScalarReturn::One(Scalar::String(large())).into())),
-        Function::values(move |_| Ok(VariableReturn::One(VariableValue::scalar(Scalar::String(large()), ValueLimits::default())))),
-        Function::history(HistoryReader::Full, move |_, rows| { rows.text(&large()); Ok(HistoryReturn::Written) }),
+    let rows = |row: String| ("__fullValues", Function::history(HistoryReader::Full, move |_, rows| {
+        let _ = rows.emit(HistoryEvent::Array(0)) && (0..(6 << 20) / row.len()).all(|_| rows.emit(HistoryEvent::Text(&row)));
+        Ok(HistoryReturn::Written)
+    }));
+    for (name, function) in [
+        ("large", Function::scalars(move |_| Ok(ScalarReturn::One(Scalar::String(large())).into()))),
+        ("large", Function::values(move |_| Ok(VariableReturn::One(VariableValue::scalar(Scalar::String(large()), ValueLimits::default()))))),
+        ("large", Function::history(HistoryReader::Full, move |_, rows| { rows.text(&large()); Ok(HistoryReturn::Written) })),
+        rows("x".repeat(100)),
+        rows("x".repeat(1 << 20)),
     ] {
         let (write, seen) = write();
         let limits = Limits { memory_bytes: 4 << 20, values: ValueLimits { utf8_bytes: 64 << 20, ..ValueLimits::default() }, ..Limits::default() };
         let mut script = Script::with(engine, vec![("write", write), ("large", function)], With { limits, ..With::default() });
-        assert_eq!(script.run("function run() write('before') pcall(large) write('after') return true end"), Outcome::Stopped(MEMORY_LABEL.into()));
+        assert_eq!(script.run(&format!("function run() write('before') pcall({name}) write('after') return true end")), Outcome::Stopped(MEMORY_LABEL.into()));
         assert_eq!(*seen.borrow(), [text("before")]);
     }
 }
