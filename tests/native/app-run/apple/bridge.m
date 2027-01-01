@@ -1,5 +1,5 @@
-// Loaded into an agent build with DYLD_INSERT_LIBRARIES. WKWebView has no debugging port, so this connects to the
-// driver on the loopback interface and does in the app what the driver asks for, one JSON object per line.
+// Loaded into an agent build with DYLD_INSERT_LIBRARIES, or as a library of a build for a real phone. WKWebView has no debugging port, so this
+// connects to the driver on the loopback interface and does in the app what the driver asks for, one JSON object per line.
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 #import <WebKit/WebKit.h>
@@ -9,6 +9,11 @@
 #import <sys/socket.h>
 #if TARGET_OS_IPHONE
 #import <UIKit/UIKit.h>
+#import <mach/mach.h>
+#import <mach/mach_time.h>
+#import <os/proc.h>
+#import <sys/resource.h>
+extern int proc_pid_rusage(int pid, int flavor, rusage_info_t *buffer);
 typedef UIView AppView;
 #else
 #import <AppKit/AppKit.h>
@@ -77,6 +82,60 @@ static UIScrollView *scrollerAt(UIView *view, CGPoint point) {
     UIScrollView *scroller = [view isKindOfClass:UIScrollView.class] ? (UIScrollView *)view : nil;
     return [view pointInside:point withEvent:nil] && scroller.contentSize.height > scroller.bounds.size.height + 1 ? scroller : nil;
 }
+
+/// What WebKit tells of its own processes. A system without the call gives none.
+static NSArray *processesOf(NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (![WKProcessPool respondsToSelector:selector]) return @[];
+    id found = ((id(*)(id, SEL))objc_msgSend)(WKProcessPool.class, selector);
+    NSMutableArray *list = [NSMutableArray array];
+    for (id process in [found isKindOfClass:NSArray.class] ? found : found ? @[ found ] : @[]) {
+        @try {
+            double seconds = [[process valueForKey:@"totalUserCPUTime"] doubleValue] + [[process valueForKey:@"totalSystemCPUTime"] doubleValue];
+            [list addObject:@{ @"pid" : [process valueForKey:@"pid"], @"now" : [process valueForKey:@"physicalFootprint"], @"cpuMs" : @(seconds * 1000) }];
+        } @catch (NSException *error) { NSLog(@"app-run: %@", error); }
+    }
+    return list;
+}
+
+/// The counters of the app, of the processes of WebKit and of the phone. Nobody else may read them on a phone.
+static NSDictionary *usageOfAll(void) {
+    struct rusage_info_v4 own = {0};
+    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&own);
+    mach_timebase_info_data_t base;
+    mach_timebase_info(&base);
+    double ms = (double)base.numer / base.denom / 1e6;
+    vm_statistics64_data_t pages = {0};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&pages, &count);
+    return @{
+        @"app" : @{ @"pid" : @(getpid()), @"now" : @(own.ri_phys_footprint), @"peak" : @(own.ri_lifetime_max_phys_footprint), @"cpuMs" : @((own.ri_user_time + own.ri_system_time) * ms),
+            @"written" : @(own.ri_logical_writes), @"toDisk" : @(own.ri_diskio_byteswritten), @"startedAt" : @(NSDate.date.timeIntervalSince1970 * 1000 - (mach_absolute_time() - own.ri_proc_start_abstime) * ms) },
+        @"pages" : processesOf(@"_webContentProcessInfo"), @"rest" : [processesOf(@"_gpuProcessInfo") arrayByAddingObjectsFromArray:processesOf(@"_networkingProcessInfo")],
+        @"available" : @(os_proc_available_memory()), @"system" : @(((double)pages.internal_page_count + pages.wire_count + pages.compressor_page_count) * vm_kernel_page_size),
+    };
+}
+
+static NSString *ownLog(void) {
+    NSMutableString *found = [NSMutableString string];
+    NSString *home = NSHomeDirectory();
+    for (NSString *name in [NSFileManager.defaultManager enumeratorAtPath:home])
+        if ([name.lastPathComponent isEqualToString:@"risunest.log"]) [found appendString:[NSString stringWithContentsOfFile:[home stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] ?: @""];
+    return found;
+}
+
+/// Empties the folder of the app before its own code runs, since a phone keeps it from one start to the next.
+static void startAnew(void) {
+    if (!getenv("RISUNEST_APP_RUN_FRESH")) return;
+    unsetenv("RISUNEST_APP_RUN_FRESH");
+    NSFileManager *files = NSFileManager.defaultManager;
+    for (NSString *folder in @[ @"Documents", @"Library", @"tmp" ]) {
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:folder];
+        for (NSString *name in [files contentsOfDirectoryAtPath:path error:nil])
+            if (![name isEqualToString:@"Preferences"]) [files removeItemAtPath:[path stringByAppendingPathComponent:name] error:nil];
+    }
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
+}
 #endif
 
 @interface AppRunMessages : NSObject <WKScriptMessageHandler>
@@ -88,6 +147,10 @@ static UIScrollView *scrollerAt(UIView *view, CGPoint point) {
 @end
 
 static void perform(NSString *action, NSDictionary *input, void (^done)(id value, NSString *error)) {
+#if TARGET_OS_IPHONE
+    if ([action isEqualToString:@"usage"]) { done(usageOfAll(), nil); return; }
+    if ([action isEqualToString:@"log"]) { done(ownLog(), nil); return; }
+#endif
     WKWebView *view = page();
     if (!view) { done(nil, @"no page yet"); return; }
     if ([action isEqualToString:@"evaluate"]) {
@@ -254,6 +317,9 @@ __attribute__((constructor)) static void start(void) {
     unsetenv("RISUNEST_APP_RUN_PORT");
     unsetenv("DYLD_INSERT_LIBRARIES");
     output = dispatch_queue_create("app-run.output", DISPATCH_QUEUE_SERIAL);
+#if TARGET_OS_IPHONE
+    startAnew();
+#endif
     exchangeFile();
     [NSThread detachNewThreadWithBlock:^{
         connection = socket(AF_INET, SOCK_STREAM, 0);
