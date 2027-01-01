@@ -16,6 +16,7 @@
     const t = $derived(language.risuNest.networkLog)
     const budgets = [128, 256, 512, 1024, 2048, 4096, 8192]
     let settings = $state<NetworkLogSettings | null>(null)
+    const recordingNotice = $derived(settings?.retain ? t.retainedNotice : t.notice)
     let listing = $state<NetworkLogListing | null>(null)
     let retained = $state(false)
     let search = $state('')
@@ -180,7 +181,7 @@
 </script>
 
 <div class="network-log min-w-0 pb-5">
-    <SettingGroup title={t.title} description={t.notice}>
+    <SettingGroup title={t.title} description={recordingNotice}>
         {#snippet actions()}
             {#if settings}<span class="flex items-center gap-2 text-xs text-subtext"><span class="h-1.5 w-1.5 rounded-full" class:bg-green-500={settings.enabled} class:bg-textcolor2={!settings.enabled}></span>{settings.enabled ? t.on : t.off}</span>{/if}
         {/snippet}

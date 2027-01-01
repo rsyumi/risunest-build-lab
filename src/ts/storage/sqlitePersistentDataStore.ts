@@ -1,3 +1,4 @@
+import type { ConversationHistoryMapping, ConversationHistoryRebaseRequest } from './conversationJournalRebase'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { jsonByteLength, prepareNativePersistenceValue, type PayloadTooLargeKind } from './nativePersistenceValue'
 import { invoke } from '@tauri-apps/api/core'
@@ -5,10 +6,13 @@ import { nativeCommitTransport, STAGED_REQUEST_BYTES, type NativeCommitTransport
 import { rendererDocument } from './rendererDocument'
 import { withCommitAssetExtensions } from './assetTuples'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
+import { canonicalJson } from './saveCoordinatorHelpers'
+import { safeStructuredClone } from '../safeStructuredClone'
 
 import type { Chat, Database, botPreset } from './database.svelte'
 import {
     nativePersistentRevisionLease,
+    hasNativePersistentRevisionLease,
     type NativePersistentRevisionLease,
 } from './nativePersistentExport'
 import {
@@ -20,6 +24,11 @@ import {
     type PluginStorageValueQuery,
     type PluginStorageValuePage,
     type ArchivePreview,
+    type ArchiveHistoryWitness,
+    type NativeReceiveEvidence,
+    type NativeReceiveStore,
+    type ArchiveReconcileRequest,
+    type ArchiveReconcileResult,
     type AssetAlias,
     type AssetAliasIdentity,
     type AssetAliasKind,
@@ -40,6 +49,10 @@ import {
     type ConversationWindow,
     type ConversationWindowQuery,
     type DataRevision,
+    type HeldRevision,
+    type HeldRevisionQuery,
+    type HeldRevisionRequest,
+    type HeldRevisionStore,
     type PersistentDataStore,
     type PersistentConversationMetadata,
     type PersistentRevisionLease,
@@ -56,14 +69,10 @@ import {
     type WorkingSetCommit,
     type LwwStageReceive,
     type LwwOutboxRequest, type LwwOutboxPage, type LwwReplacementRequest,
-    type LwwApplyReceive,
-    type LwwApplyResult,
-    type LwwReceiveHeader,
 } from './persistentDataStore'
 
 const MAX_STAGED_CHARACTER_COUNT = 16
 const MAX_STAGED_ASSET_RECORDS = 512
-const ROOT_READ_ATTEMPTS = 3
 
 /** Mirrors the Rust `PersistentStoreOpenResult` returned by the `pds_open` command. */
 export interface PersistentStoreOpenResult {
@@ -79,7 +88,9 @@ interface NativeStoreError {
     actual?: number
 }
 
-function restoreStoreError(error: unknown): unknown {
+export { restoreStoreError }
+
+function restoreStoreError(error: unknown, receive = false): unknown {
     if (error instanceof Error) return error
 
     let nativeError = error
@@ -101,19 +112,22 @@ function restoreStoreError(error: unknown): unknown {
     if ((code === 'validation' || code === 'store-error' || code === 'commit-decode' || code === 'schema-mismatch') && message !== undefined) {
         return Object.assign(new Error(message), { code })
     }
-    return error
+    if (receive && code === 'local-storage-full') return { ...nativeError, kind: 'localStorageFull' }
+    // Receive commands return either a store code or a transport envelope with retry policy.
+    return receive && code ? nativeError : error
 }
 
 async function invokeStore<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     try {
         return args === undefined ? await invoke<T>(command) : await invoke<T>(command, args)
     } catch (error) {
-        throw restoreStoreError(error)
+        const receive = command.startsWith('pds_native_receive_') || command === 'server_sync_lww_stage_receive' || command === 'pds_lww_finish_receive'
+        throw restoreStoreError(error, receive)
     }
 }
 
 async function invokeArchiveOperation<T>(
-    command: 'pds_archive_character' | 'pds_restore_character',
+    command: 'pds_archive_character' | 'pds_restore_character' | 'pds_hydrate_archive_reconcile' | 'pds_reconcile_archived_character',
     args: Record<string, unknown>,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -361,6 +375,15 @@ function batches<T>(values: T[], limit: number): T[][] {
     return output
 }
 
+/** Two reads have one key when every argument is the same. The order in which a read names its fields is none. */
+function heldReadKey(query: HeldRevisionQuery): string {
+    const sorted = (names: readonly string[] = []) => [...names].sort()
+    if (query.read === 'characterFields') return canonicalJson({ ...query, fields: sorted(query.fields) })
+    if (query.read !== 'rootSelection') return canonicalJson(query)
+    const { fields, orders, sizes, members = {}, ...rest } = query.selection
+    return canonicalJson({ read: query.read, ...rest, fields: sorted(fields), orders: sorted(orders), sizes: sorted(sizes), members })
+}
+
 export class SqlitePersistentDataStore implements PersistentDataStore {
     readonly messageMetadataReadMode = 'projected' as const
     /** Latest native revision; every open still reaches the store. */
@@ -375,20 +398,11 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
 
     /** The current root, read under a lease of its own. */
     async readRoot(): Promise<Versioned<PersistentRoot>> {
-        for (let attempt = 1; ; attempt++) {
-            let lease: PersistentRevisionLease
-            try {
-                lease = await this.acquireRevision(await this.readRevision())
-            } catch (error) {
-                // A commit landed between the two reads; the next attempt pins the newer revision.
-                if (error instanceof RevisionConflictError && attempt < ROOT_READ_ATTEMPTS) continue
-                throw error
-            }
-            try {
-                return await lease.readRoot()
-            } finally {
-                await lease.release()
-            }
+        const lease = await this.acquireCurrentRevision()
+        try {
+            return await lease.readRoot()
+        } finally {
+            await lease.release()
         }
     }
 
@@ -540,16 +554,36 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         return invokeStore('pds_lww_stage_receive', { request })
     }
 
-    lwwApplyReceive(request: LwwApplyReceive): Promise<LwwApplyResult> {
-        return invokeStore('pds_lww_apply_receive', { request })
+    readonly nativeReceive: NativeReceiveStore = {
+        stageStored: (request, offline) => invokeStore('server_sync_lww_stage_receive', { request, offline }),
+        recover: () => invokeStore('pds_native_receive_recover'),
+        prepare: (request, nativeBaseline) => invokeStore('pds_native_receive_prepare', { request, nativeBaseline }),
+        begin: request => invokeStore('pds_native_receive_begin', { request }),
+        advance: request => invokeStore('pds_native_receive_advance', { request }),
+        readPage: request => invokeStore('pds_native_receive_read_page', { request }),
+        acknowledgeDelivery: request => invokeStore('pds_native_receive_acknowledge_delivery', { request }),
+        finish: (request, capability) => invokeStore('pds_lww_finish_receive', { request, capability }),
+        release: request => invokeStore('pds_native_receive_release', { request }),
+        retire: request => invokeStore('pds_native_receive_retire', { request }),
+        cleanup: request => invokeStore('pds_native_receive_cleanup', { request }),
     }
 
-    lwwFinishReceive(request: LwwReceiveHeader): Promise<void> {
-        return invokeStore('pds_lww_finish_receive', { request })
+    readNativeReceiveEvidence(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Receive evidence requires a native revision lease'))
+        return invokeStore('pds_read_native_receive_evidence', { lease: lease[nativePersistentRevisionLease] })
     }
 
-    lwwDrainDeferred(request: LwwApplyReceive): Promise<LwwApplyResult> {
-        return invokeStore('pds_lww_drain_deferred', { request })
+    archiveReconcileHistories(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Archive reconciliation requires a native revision lease'))
+        return invokeStore('pds_archive_reconcile_histories', { lease: lease[nativePersistentRevisionLease], characterId, conversationIds: [...conversationIds] })
+    }
+
+    hydrateArchiveReconcile(characterId: string, signal?: AbortSignal): Promise<void> {
+        return invokeArchiveOperation('pds_hydrate_archive_reconcile', { characterId }, signal)
+    }
+
+    reconcileArchivedCharacter(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult> {
+        return invokeArchiveOperation('pds_reconcile_archived_character', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
     }
 
     archivePreview(characterId: string): Promise<ArchivePreview> {
@@ -650,11 +684,47 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             : invokeStore<Database>('pds_materialize', { revision })).then(projectSelectionIndexes)
     }
 
-    async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
-        const { lease } = await invokeStore<{ lease: string }>('pds_acquire_revision', {
-            revision,
+    rebaseConversationHistory(request: ConversationHistoryRebaseRequest): Promise<ConversationHistoryMapping> {
+        if (!hasNativePersistentRevisionLease(request.baseline) || !hasNativePersistentRevisionLease(request.current)) {
+            throw new TypeError('Native conversation reconciliation requires native revision leases')
+        }
+        return invokeStore('pds_rebase_conversation_history', { request: {
+            baselineLease: request.baseline[nativePersistentRevisionLease], currentLease: request.current[nativePersistentRevisionLease],
+            baselineRevision: request.baseline.revision, currentRevision: request.current.revision,
+            characterId: request.characterId, conversationId: request.conversationId,
+        } })
+    }
+
+    acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
+        return this.pinRevision(revision)
+    }
+
+    /** One command, because a native send can commit between any two. */
+    acquireCurrentRevision(): Promise<PersistentRevisionLease> {
+        return this.pinRevision()
+    }
+
+    readonly heldRevisions: HeldRevisionStore = {
+        request: (reads) => ({ lease: `snapshot-${crypto.randomUUID()}`, document: rendererDocument(), reads }),
+        open: ({ lease, revision, reads }) => this.openLease(lease, revision,
+            new Map(reads.flatMap(({ value, leftOut, ...query }) => leftOut || value === undefined ? [] : [[heldReadKey(query), value]]))),
+        abandon: ({ lease }) => invokeStore<void>('pds_release_revision', { lease }),
+    }
+
+    private async pinRevision(expected?: DataRevision): Promise<PersistentRevisionLease> {
+        const pinned = await invokeStore<{ lease: string; revision: DataRevision }>('pds_acquire_revision', {
+            ...(expected !== undefined && { revision: expected }),
             document: rendererDocument(),
         })
+        return this.openLease(pinned.lease, expected ?? pinned.revision)
+    }
+
+    /** `held` has values that were read on the lease already, by the read that gave them. */
+    private openLease(lease: string, revision: DataRevision, held?: Map<string, unknown>): PersistentRevisionLease {
+        const heldOr = <T>(query: HeldRevisionQuery, read: () => Promise<T>): T | Promise<T> => {
+            const key = held?.size ? heldReadKey(query) : ''
+            return held?.has(key) ? safeStructuredClone(held.get(key) as T) : read()
+        }
         let released = false
         let releasePromise: Promise<void> | undefined
         const assertActive = () => {
@@ -674,7 +744,7 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             readRootSelection: async (selection) => {
                 assertActive()
                 validateRootSelection(selection)
-                return invokeStore('pds_read_root_selection', { selection, lease })
+                return heldOr({ read: 'rootSelection', selection }, () => invokeStore('pds_read_root_selection', { selection, lease }))
             },
             queryPresets: async () => {
                 assertActive()
@@ -696,6 +766,10 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                 assertActive()
                 return invokeStore('pds_read_character', { id, lease })
             },
+            readCharacterFields: async (id, fields) => {
+                assertActive()
+                return heldOr({ read: 'characterFields', id, fields }, () => invokeStore('pds_read_character', { id, lease }))
+            },
             readWorkingSetChangeWindow: async () => {
                 assertActive()
                 return invokeStore<ContentChangeWindow>('pds_working_set_change_window', {
@@ -704,12 +778,12 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             },
             readWorkingSetChangePage: async (afterRevision, afterKey, limit) => {
                 assertActive()
-                return invokeStore<ContentChangeKey[]>('pds_working_set_change_page', {
+                return heldOr({ read: 'workingSetChanges', afterRevision, afterKey, limit }, () => invokeStore<ContentChangeKey[]>('pds_working_set_change_page', {
                     lease,
                     afterRevision,
                     afterKey,
                     limit,
-                })
+                }))
             },
             readWorkingSetRootChanges: async (afterRevision, limit) => {
                 assertActive()
@@ -737,16 +811,16 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             },
             readConversationMetadata: async (characterId, conversationId) => {
                 assertActive()
-                return invokeStore('pds_read_conversation_metadata', {
+                return heldOr({ read: 'conversationMetadata', characterId, conversationId }, () => invokeStore('pds_read_conversation_metadata', {
                     characterId,
                     conversationId,
                     lease,
-                })
+                }))
             },
             readConversationWindow: async (input) => {
                 assertActive()
                 validateConversationWindowQuery(input)
-                return invokeStore('pds_read_conversation_window', { query: input, lease })
+                return heldOr({ read: 'conversationWindow', query: input }, () => invokeStore('pds_read_conversation_window', { query: input, lease }))
             },
             readConversationMessageMetadataWindow: async (input) => {
                 assertActive()
@@ -798,6 +872,7 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                 )
                 return releasePromise
             },
+            dropHeldReads: () => { held = undefined },
         }
         return revisionLease
     }

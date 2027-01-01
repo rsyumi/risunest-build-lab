@@ -34,7 +34,8 @@ export function registerNestedMcpCases(nestedFixture: (windowed: boolean, config
             signal: owner.signal, beforePlugin: async () => owner.signal.throwIfAborted(),
         }).catch(error => error)
         try {
-            await vi.waitFor(() => expect(listing).toBe(true))
+            // The first use loads GraphMem, which takes over a second on a busy machine.
+            await vi.waitFor(() => expect(listing).toBe(true), { timeout: 10_000 })
             const replacement = await (await fixture.connect()).materializeDatabase()
             replacement.characters[0].chats[0].scriptstate = { $graphmem_graph: '[]' }
             await fixture.runtime.replacePersistentDatabase(replacement, 'replace-during-tool-lookup')

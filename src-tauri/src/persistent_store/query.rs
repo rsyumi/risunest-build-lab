@@ -930,6 +930,46 @@ pub(super) fn read_character(
     id: &str,
     target: &ReadTarget,
 ) -> StoreResult<Option<Versioned<Value>>> {
+    read_character_with(connection, id, target, || {
+        let detail = record_text(connection, &target.generation, character_owner(id))?
+            .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
+        Ok(serde_json::from_str(&detail)?)
+    })
+}
+
+/// The named fields of a character. One it lacks is not a key.
+pub(super) fn read_character_fields(
+    connection: &Connection,
+    id: &str,
+    fields: &[String],
+    target: &ReadTarget,
+) -> StoreResult<Option<Versioned<Value>>> {
+    read_character_with(connection, id, target, || {
+        let names: Vec<_> = fields.iter().map(String::as_str).collect();
+        let values = record_fields::read_fields(connection, &target.generation, character_owner(id), &names)?;
+        let mut found = Map::new();
+        for (name, value) in names.into_iter().zip(values) {
+            let bytes = match value {
+                record_fields::FieldValue::Absent => continue,
+                record_fields::FieldValue::Json(bytes) => bytes,
+                record_fields::FieldValue::Map { .. } => {
+                    let mut bytes = Vec::new();
+                    record_fields::stream_field(connection, &target.generation, character_owner(id), name, &mut bytes)?;
+                    bytes
+                }
+            };
+            found.insert(name.to_owned(), serde_json::from_slice(&bytes)?);
+        }
+        Ok(Value::Object(found))
+    })
+}
+
+pub(super) fn read_character_with(
+    connection: &Connection,
+    id: &str,
+    target: &ReadTarget,
+    decode: impl FnOnce() -> StoreResult<Value>,
+) -> StoreResult<Option<Versioned<Value>>> {
     one_snapshot(connection, || {
         let archived_object: Option<Option<String>> = connection
             .query_row(
@@ -947,12 +987,7 @@ pub(super) fn read_character(
         if archived_object.is_some() {
             return Err(super::archive::archived_error(id));
         }
-        let detail = record_text(connection, &target.generation, character_owner(id))?
-            .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
-        Ok(Some(Versioned {
-            revision: target.revision,
-            value: serde_json::from_str(&detail)?,
-        }))
+        Ok(Some(Versioned { revision: target.revision, value: decode()? }))
     })
 }
 
@@ -1394,8 +1429,14 @@ pub(super) fn read_conversation_message_metadata_window(
         "COALESCE(json_type(value, '$.data') = 'text'
                 AND instr(json_extract(value, '$.data'), '{{') = 0
                 AND instr(json_extract(value, '$.data'), '}}') = 0
-                AND instr(json_extract(value, '$.data'), '<Thoughts>') = 0
-                AND instr(json_extract(value, '$.data'), '</Thoughts>') = 0, 0)"
+                AND instr(json_extract(value, '$.data'), '{#') = 0
+                AND CASE WHEN instr(json_extract(value, '$.data'), '<') = 0 THEN 1
+                    ELSE instr(json_extract(value, '$.data'), '<Thoughts>') = 0
+                     AND instr(json_extract(value, '$.data'), '</Thoughts>') = 0
+                     AND instr(lower(json_extract(value, '$.data')), '<user>') = 0
+                     AND instr(lower(json_extract(value, '$.data')), '<char>') = 0
+                     AND instr(lower(json_extract(value, '$.data')), '<bot>') = 0
+                END, 0)"
     };
     let mut statement = connection.prepare(&format!(
         "SELECT message_id, json_extract(value, '$.role'), value -> '$.disabled', {parser_inert}
@@ -1653,6 +1694,58 @@ fn order_sql(order: QueryOrder) -> &'static str {
         QueryOrder::Configured => "configured_index ASC",
         QueryOrder::Recent => "recent_at DESC, configured_index ASC",
     }
+}
+
+/// The stored size of the messages in `range`, without reading their text.
+pub(super) fn message_bytes(connection: &Connection, generation: &str, character_id: &str, conversation_id: &str,
+    range: std::ops::Range<i64>) -> StoreResult<usize> {
+    let bytes: i64 = connection.prepare_cached(
+        "SELECT COALESCE(SUM(octet_length(value)), 0) FROM messages WHERE generation = ?1 AND character_id = ?2
+         AND conversation_id = ?3 AND message_index >= ?4 AND message_index < ?5",
+    )?.query_row(params![generation, character_id, conversation_id, range.start, range.end], |row| row.get(0))?;
+    Ok(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
+/// Visits the stored text of the messages in `range` one at a time, oldest or newest first. `visit` returns whether to
+/// go on, and must not use the store.
+pub(super) fn visit_messages<E: From<StoreError>>(
+    connection: &Connection,
+    generation: &str,
+    character_id: &str,
+    conversation_id: &str,
+    range: std::ops::Range<i64>,
+    newest_first: bool,
+    mut visit: impl FnMut(i64, &str) -> Result<bool, E>,
+) -> Result<(), E> {
+    let sql = if newest_first {
+        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index DESC"
+    } else {
+        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index ASC"
+    };
+    let mut statement = connection.prepare_cached(sql).map_err(StoreError::from)?;
+    let mut rows = statement.query(params![generation, character_id, conversation_id, range.start, range.end])
+        .map_err(StoreError::from)?;
+    while let Some(row) = rows.next().map_err(StoreError::from)? {
+        let index = row.get(0).map_err(StoreError::from)?;
+        let text = row.get_ref(1).map_err(StoreError::from)?.as_str().map_err(|error| StoreError::from(rusqlite::Error::from(error)))?;
+        if !visit(index, text)? { break; }
+    }
+    Ok(())
+}
+
+/// The parsed messages in `range`, newest first.
+pub(super) fn visit_message_rows_reverse<E: From<StoreError>>(
+    connection: &Connection,
+    generation: &str,
+    character_id: &str,
+    conversation_id: &str,
+    range: std::ops::Range<i64>,
+    mut visit: impl FnMut(i64, Value) -> Result<bool, E>,
+) -> Result<(), E> {
+    visit_messages(connection, generation, character_id, conversation_id, range, true,
+        |index, text| visit(index, serde_json::from_str(text).map_err(StoreError::from)?))
 }
 
 fn parsed_message(row: String) -> StoreResult<Value> {

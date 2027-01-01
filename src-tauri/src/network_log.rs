@@ -97,6 +97,7 @@ pub(crate) static TEST_RECORDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::n
 #[cfg(test)]
 mod tests {
     use super::*;
+    use risunest_network_log::Replies;
 
     #[test]
     fn reinitializing_replaces_the_installed_recorder_and_keeps_settings() {
@@ -114,5 +115,19 @@ mod tests {
         assert!(!current.settings().enabled);
         assert!(current.settings().retain);
         current.shutdown();
+    }
+
+    #[test]
+    fn a_list_reads_the_reply_filter_as_the_page_writes_it() {
+        let filter = |replies: Value| {
+            let mut query = serde_json::json!({ "retained": false, "search": "", "status": "all", "offset": 0 });
+            if !replies.is_null() { query["replies"] = replies; }
+            match serde_json::from_value(serde_json::json!({ "op": "list", "query": query })).unwrap() {
+                Operation::List { query } => query.replies,
+                _ => panic!("another operation"),
+            }
+        };
+        assert!(matches!(filter(Value::Null), Replies::Any));
+        assert!(matches!(filter(serde_json::json!("all")), Replies::All));
     }
 }

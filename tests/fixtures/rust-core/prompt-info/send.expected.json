@@ -1,0 +1,367 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/prompt-info.oracle.test.ts",
+  "fixtureSha256": "c5868e2ebaac913e0f95ae18e60919f7f63d4e6a6595c58bd1d7cd5711dc6a43",
+  "tsSourceSha256": {
+    "src/ts/process/index.svelte.ts": "7b9c21ec42e9488c856a1f03194fc1498f2429d5006cd87b5fecf504d45f1595",
+    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/process/modules.ts": "0b4b1be44d656788000355f12b6d5369c170f7b54beb48df764d4ab38dad7144",
+    "src/ts/process/moduleSelection.ts": "61ce4fa5bd7cac6b3726a1cee0adfa90041a3289178664d7f31f9cc33971d1a2",
+    "src/ts/storage/effectiveIdentityState.ts": "3090d1240687f6cad551ff79801b33c79a4407b02e76f1c4eaea46be88913a18",
+    "src/ts/storage/database.svelte.ts": "8bb001313b541bccd29e545e679009f69721fa39833c6a32c1f5dd46e93581a4",
+    "src/ts/toggleDefinitions.ts": "f6e9485e20e2c85599fa6bb6aa65f18c561a6122e280eb37f798dca3d9ba0e64"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "off",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {}
+      }
+    },
+    {
+      "id": "no-toggles",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": []
+        }
+      }
+    },
+    {
+      "id": "boolean-on",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Flag",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "boolean-off",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": []
+        }
+      }
+    },
+    {
+      "id": "select-and-text",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Mode",
+              "value": "High"
+            },
+            {
+              "key": "Name",
+              "value": "0"
+            },
+            {
+              "key": "Area",
+              "value": "1"
+            },
+            {
+              "key": "Bare",
+              "value": "0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "module-toggles",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "P flag",
+              "value": "ON"
+            },
+            {
+              "key": "C text",
+              "value": "0"
+            },
+            {
+              "key": "A flag",
+              "value": "ON"
+            },
+            {
+              "key": "B mode",
+              "value": "Two"
+            },
+            {
+              "key": "E flag",
+              "value": "ON"
+            },
+            {
+              "key": "Own",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "value-outside-options",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "O1",
+              "value": "A"
+            },
+            {
+              "key": "Empty",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "effective-preset",
+      "result": {
+        "presetId": "preset-b",
+        "promptInfo": {
+          "promptName": "Bound",
+          "promptToggles": [
+            {
+              "key": "Bound toggle",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "switched-while-pending",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Flag",
+              "value": "ON"
+            },
+            {
+              "key": "Mode",
+              "value": "High"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "enabled-while-pending",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {}
+      }
+    },
+    {
+      "id": "bound-toggles",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Flag",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "binding-disabled",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Shared",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "global-variables-fallback",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Flag",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "syntax-edges",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Group",
+              "value": "ON"
+            },
+            {
+              "key": "Divider",
+              "value": "ON"
+            },
+            {
+              "key": "Caption text",
+              "value": "ON"
+            },
+            {
+              "key": "CRLF",
+              "value": "ON"
+            },
+            {
+              "key": "Five",
+              "value": "B"
+            },
+            {
+              "key": "Kept",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unnamed-preset",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "",
+          "promptToggles": [
+            {
+              "key": "Flag",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unset-toggles",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Mode",
+              "value": "Low"
+            },
+            {
+              "key": "Empty",
+              "value": ""
+            },
+            {
+              "key": "A mode",
+              "value": "One"
+            },
+            {
+              "key": "Own mode",
+              "value": "First"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "conversation-values",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "kept",
+              "value": "C"
+            },
+            {
+              "key": "empty",
+              "value": "B"
+            },
+            {
+              "key": "nulled",
+              "value": "B"
+            },
+            {
+              "key": "unset",
+              "value": "A"
+            },
+            {
+              "key": "only",
+              "value": "C"
+            },
+            {
+              "key": "Flag",
+              "value": "ON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-values",
+      "result": {
+        "presetId": "preset-a",
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptToggles": [
+            {
+              "key": "Name",
+              "value": " Typed name "
+            },
+            {
+              "key": "Area",
+              "value": "First line\nSecond {{char}} line"
+            },
+            {
+              "key": "Blank",
+              "value": "  "
+            },
+            {
+              "key": "Zero",
+              "value": "0"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

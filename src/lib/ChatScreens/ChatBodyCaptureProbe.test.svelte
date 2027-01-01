@@ -18,6 +18,7 @@
         thoughtPreview = null,
         streamingThoughtMode = 'off',
         renderRawStreaming = false,
+        rawStreamingText = '',
         displayRow,
     }: {
         msgDisplay?: string
@@ -27,6 +28,7 @@
         thoughtPreview?: StreamingThoughtPreview | null
         streamingThoughtMode?: string
         renderRawStreaming?: boolean
+        rawStreamingText?: string
         displayRow?: DisplayRowReads
     } = $props()
     untrack(() => displayRow && probedDisplayRows.push(displayRow))
@@ -45,5 +47,6 @@
     data-thought-preview={thoughtPreview !== null}
     data-thought-mode={streamingThoughtMode}
     data-raw-preview={renderRawStreaming}
+    data-raw-text={rawStreamingText}
     >{thoughtPreview?.recent ?? msgDisplay}</span
 >

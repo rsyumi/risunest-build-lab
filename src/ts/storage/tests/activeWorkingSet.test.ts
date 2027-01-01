@@ -770,10 +770,15 @@ describe('ActiveWorkingSet', () => {
         })
 
         let exhaustedGeneration: number | undefined
+        const before = harness.workingSet.navigationGenerationToken
+        const own: number[] = []
         await expect(harness.workingSet.activateCharacter('b', {
             onRetryExhausted: (generation) => { exhaustedGeneration = generation },
+            onNavigation: (generation) => { own.push(generation) },
         })).resolves.toBe(false)
         expect(exhaustedGeneration).toBe(harness.workingSet.navigationGenerationToken)
+        expect(own).toEqual([1, 2, 3, 4].map(attempt => before + attempt))
+        expect(own.at(-1)).toBe(harness.workingSet.navigationGenerationToken)
         expect(harness.coordinator.runSelectedConversationTransition).not.toHaveBeenCalled()
         expect(harness.database.characters[0]).toBe(previous)
         expect(harness.workingSet.captureSelectedConversationTarget()?.characterId).toBe('a')
@@ -825,6 +830,37 @@ describe('ActiveWorkingSet', () => {
         expect(harness.workingSet.captureSelectedConversationAuthority()).toMatchObject({
             characterId: 'a', conversationId: 'chat-b', storeRevision: 2,
         })
+    })
+
+    // The end of a native reply is in the store before the page takes it over.
+    it.each([
+        ['window', 'after the read'], ['window', 'during the read'],
+        ['whole chat', 'after the read'], ['whole chat', 'during the read'],
+    ])('opens a character and a chat from a store that is ahead of the page (%s, page follows %s)', async (route, takeover) => {
+        const characters = [makeCharacter('a', [makeChat('chat-a'), makeChat('chat-b')])]
+        const harness = route === 'window' ? await makeWindowedHarness({ characters }) : await makeHarness({ characters })
+        const { coordinator, workingSet, storage } = harness
+        const openAhead = async (name: string, read: 'readCharacter' | 'readConversation' | 'readConversationMetadata', open: () => Promise<boolean>) => {
+            const { revision } = await storage.store.commit({
+                expectedRevision: (await storage.store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'username', value: name }],
+            })
+            const { entered, release } = storage.gate(read)
+            const opened = open()
+            await entered
+            if (takeover === 'during the read') coordinator.revision = revision
+            release()
+            if (takeover === 'after the read') {
+                expect(await Promise.race([opened, new Promise(resolve => setTimeout(resolve, 50, 'still opening'))])).toBe('still opening')
+                coordinator.revision = revision
+            }
+            await expect(opened).resolves.toBe(true)
+            return revision
+        }
+
+        const first = await openAhead('first', 'readCharacter', () => workingSet.activateCharacter('a'))
+        expect(workingSet.captureSelectedConversationTarget()).toMatchObject({ characterId: 'a', conversationId: 'chat-a', storeRevision: first })
+        const second = await openAhead('second', route === 'window' ? 'readConversationMetadata' : 'readConversation', () => workingSet.activateConversation('chat-b'))
+        expect(workingSet.captureSelectedConversationTarget()).toMatchObject({ characterId: 'a', conversationId: 'chat-b', storeRevision: second })
     })
 
     it('directly activates a large selected conversation from metadata', async () => {
@@ -2413,6 +2449,7 @@ describe('ActiveWorkingSet', () => {
             getSelectedCharacterId: () => 'char-b',
             publishCharacter,
             publishConversation: vi.fn(),
+            takeoverWaitMs: 50,
         })
 
         expect(await workingSet.activateCharacter('char-b')).toBe(false)

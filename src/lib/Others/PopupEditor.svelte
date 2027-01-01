@@ -1,40 +1,52 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
-    import { DBState, popUpEditorStore } from '../../ts/stores.svelte';
+    import { onDestroy, onMount } from 'svelte';
+    import { DBState, popUpEditorStore, ScriptDisplayRefreshPointer } from '../../ts/stores.svelte';
     import type MonacoEditorType from './MonacoEditor.svelte';
     import { language } from 'src/lang';
-    import { ParseMarkdown, risuChatParser } from "src/ts/parser/parser.svelte";
+    import { latestEvaluation } from "src/ts/text/latestEvaluation";
+    import { evaluateText } from "src/ts/text/textService";
+    import { trackToggleValues } from 'src/ts/toggleDefinitions';
     import { tokenize } from 'src/ts/tokenizer';
     import Toggles from '../SideBars/Toggles.svelte';
-    import { getCurrentCharacter } from 'src/ts/storage/database.svelte';
 
     let languageMode = $state(popUpEditorStore.language || 'markdown');
     let previewing = $state(false);
-    let tokens = $state(0);
+    let tokens = $state<number | null>(0);
     let MonacoComponent: (typeof MonacoEditorType)|null = $state(null)
     let showToggles = $state(false)
 
-    let chatParserValue = $derived.by(() => {
+    let chatParserValue = $state('')
+    const runPreview = latestEvaluation()
+    onDestroy(runPreview.cancel)
+
+    $effect(() => {
         if(!previewing){
-            return ''
+            runPreview.cancel()
+            chatParserValue = ''
+            return
         }
 
-        try {
-            $state.snapshot(DBState.db.globalChatVariables)
-        } catch (error) {
-            
-        }
-        return risuChatParser(popUpEditorStore.value)
+        $ScriptDisplayRefreshPointer
+        trackToggleValues(DBState.db)
+        const value = popUpEditorStore.value
+        runPreview(() => evaluateText(value)).then((result) => {
+            if(result !== undefined){
+                chatParserValue = result
+            }
+        }).catch((error) => {
+            chatParserValue = `Error: ${error}`
+        })
     })
 
     $effect(() => {
         if(!previewing){
             return
         }
-        tokenize(chatParserValue).then((toks) => {
-            tokens = toks
+        const text = chatParserValue
+        tokenize(text).then((toks) => {
+            if(text === chatParserValue) tokens = toks
         }).catch(() => {
-            tokens = 0
+            if(text === chatParserValue) tokens = null
         })
     })
 
@@ -104,7 +116,7 @@
                                 showToggles = !showToggles
                             }}>{language.customPromptTemplateToggle}</button>
 
-                            <span class="ml-4">{language.tokens}: {tokens}</span>
+                            <span class="ml-4">{language.tokens}: {tokens ?? '?'}</span>
                         </div>
                     </div>
 

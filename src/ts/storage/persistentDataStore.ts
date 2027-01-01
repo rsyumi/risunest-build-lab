@@ -1,3 +1,4 @@
+import type { ConversationHistoryMapping, ConversationHistoryRebaseRequest } from './conversationJournalRebase'
 import type { Chat, Database, Message, botPreset, character } from './database.svelte'
 
 export type DataRevision = number
@@ -386,6 +387,30 @@ export interface ArchivePreview {
     archived: boolean
 }
 
+export interface ArchiveHistoryWitness {
+    characterId: string
+    conversationId: string
+    messageCount: number | null
+    historyHash: string | null
+    detailHash: string | null
+}
+
+export interface ArchiveReconcileRequest {
+    header: LwwReceiveHeader
+    expectedRevision: DataRevision
+    selectionEpoch: string
+    characterId: string
+    histories: ArchiveHistoryWitness[]
+    unitMutations: PersistentUnitMutation[]
+    conversations: ConversationMutation[]
+    assetOwnerHeads: AssetOwnerHead[]
+}
+
+export type ArchiveReconcileResult =
+    | { status: 'committed'; revision: DataRevision; archive: ArchivePreview; histories: ArchiveHistoryWitness[] }
+    | { status: 'replayed'; committedRevision: DataRevision }
+    | { status: 'history-conflict'; characterId: string; conversationId: string }
+
 export class ArchivedCharacterError extends Error {
     constructor(readonly characterId: string) {
         super(`Character ${characterId} is archived`)
@@ -606,6 +631,102 @@ export interface LwwReceiveHeader {
     requestId: string
 }
 
+export interface NativeReceiveDevicePluginFence {
+    instanceId: string
+    revision: string
+}
+
+export interface NativeReceiveEvidence {
+    identity: { storeId: string; libraryEpoch: string; generation: string; selectionEpoch: string; revision: DataRevision }
+    bindingAuthority: string
+    devicePlugins: NativeReceiveDevicePluginFence
+    deviceRevision?: string
+}
+export type NativeReceiveMode = 'stored' | 'staged' | 'drain'
+export interface NativeReceiveCapability {
+    incarnation: string
+    sequence: string
+    nonce: string
+    mode: NativeReceiveMode
+    sourceDigest: string
+    identityDigest: string
+}
+export type NativeReceiveSource = { mode: 'stored' | 'staged'; header: LwwReceiveHeader }
+    | { mode: 'drain'; bindingAuthority: string }
+export type NativeReceivePhase = 'admitting' | 'producing' | 'finalizing' | 'sealed' | 'delivered' | 'settled' | 'cleanup'
+export type NativeReceiveOutcome = 'processed' | 'superseded'
+export type NativeReceivePartition = 'library' | 'device'
+export interface NativeReceivePartitionRoot { pages: string; root: string; dispositionPages: string; dispositionRoot: string }
+export interface NativeReceiveRoots { library: NativeReceivePartitionRoot; device: NativeReceivePartitionRoot }
+export interface NativeReceiveForeign { library: boolean; device: boolean; plugins: boolean; scope: boolean }
+export interface NativeReceiveState {
+    capability: NativeReceiveCapability
+    progressToken: string
+    phase: NativeReceivePhase
+    revision: DataRevision
+    outcome: NativeReceiveOutcome | null
+    foreign: NativeReceiveForeign
+    roots: NativeReceiveRoots | null
+    devicePlugins: NativeReceiveDevicePluginFence | null
+    deviceRevision: string | null
+}
+export interface NativeReceiveBegin {
+    candidate: NativeReceiveCapability
+    source: NativeReceiveSource
+    nativeBaseline?: NativeReceiveEvidence
+}
+export interface NativeReceiveAdvance {
+    capability: NativeReceiveCapability
+    expectedProgressToken: string
+    generating: GeneratingConversation[]
+}
+export type NativeReceiveBeginResult = { status: 'admitted' | 'existing' | 'recovery'; state: NativeReceiveState }
+export interface NativeReceiveStepFence { keys: string[]; unknownLibrary: boolean; unknownDevice: boolean }
+export type NativeReceiveAdvanceResult = { status: 'advanced' | 'stale'; state: NativeReceiveState; fence: NativeReceiveStepFence }
+export interface NativeReceivePageRequest {
+    capability: NativeReceiveCapability
+    partition: NativeReceivePartition
+    kind: 'effects' | 'dispositions'
+    ordinal: string
+    previousDigest: string
+}
+interface NativeReceivePageHeader {
+    capabilityDigest: string
+    partition: NativeReceivePartition
+    ordinal: string
+    previousDigest: string
+}
+export type NativeReceiveHistoryPage =
+    | { kind: 'effects'; digest: string; page: NativeReceivePageHeader & { effects: Array<{ key: string; affected: boolean; pluginStorageChanged: boolean }> } }
+    | { kind: 'dispositions'; digest: string; page: NativeReceivePageHeader & { entries: Array<{ key: string; disposition: 'held' | 'deferred' }> } }
+export interface NativeReceiveDelivery { capability: NativeReceiveCapability; roots: NativeReceiveRoots; projection: NativeReceiveEvidence }
+export interface NativeReceiveRetire { capability: NativeReceiveCapability; roots: NativeReceiveRoots }
+export interface NativeReceiveCompletion { capability: NativeReceiveCapability; revision: DataRevision; outcome: NativeReceiveOutcome }
+export interface NativeReceiveRecovery {
+    state: NativeReceiveState
+    source: NativeReceiveSource | null
+    finished: boolean
+    /** Its records cannot be read. Only a release can follow. */
+    damaged?: boolean
+}
+export interface NativeReceiveStore {
+    /** Brings what storing the page needs. With `offline` it asks no server and fails when something is missing. */
+    stageStored(request: LwwReceiveHeader, offline?: boolean): Promise<void>
+    recover(): Promise<NativeReceiveRecovery[]>
+    /** `null` for a drain that would find nothing, neither rows that wait nor a change since the baseline. */
+    prepare(source: NativeReceiveSource, nativeBaseline?: NativeReceiveEvidence): Promise<NativeReceiveCapability | null>
+    begin(request: NativeReceiveBegin): Promise<NativeReceiveBeginResult>
+    advance(request: NativeReceiveAdvance): Promise<NativeReceiveAdvanceResult>
+    readPage(request: NativeReceivePageRequest): Promise<NativeReceiveHistoryPage>
+    acknowledgeDelivery(request: NativeReceiveDelivery): Promise<NativeReceiveState>
+    finish(header: LwwReceiveHeader, capability: NativeReceiveCapability): Promise<void>
+    /** Moves an operation that cannot go on toward its end, which admits ordinary commits again.
+     *  `abandoned` means that its damaged history was left behind. */
+    release(request: Omit<NativeReceiveAdvance, 'generating'>): Promise<NativeReceiveAdvanceResult | { status: 'abandoned' }>
+    retire(request: NativeReceiveRetire): Promise<{ status: 'pending' | 'retired' }>
+    cleanup(capability: NativeReceiveCapability): Promise<boolean>
+}
+
 export interface LwwApplyResult {
     hasBodyReferences?: boolean
     pluginStorageChangedKeys?: string[]
@@ -631,6 +752,10 @@ export interface LwwRemoteChange {
     value: LwwUnitValue
 }
 
+export interface LwwStoredReceive extends LwwReceiveHeader {
+    incomingKeys: string[]
+}
+
 export interface LwwStageReceive extends LwwReceiveHeader {
     changes: LwwRemoteChange[]
     progress: { kind: 'server' | 'external'; cursor: string; writerId?: string }
@@ -648,6 +773,13 @@ export interface LwwReplacementRequest extends LwwReceiveHeader { stagingId: str
 
 export interface WholeMessageIntent extends GeneratingConversation {
     messages: Message[]
+    /** What `markNativeGenerations` gave when the writer was called. Without it the commit's own start counts. */
+    nativeSends?: number
+    /**
+     * Beside a native send, the changes to apply to the stored rows instead of replacing all of
+     * them, so a reply stored since the writer read the conversation stays. Null replaces them.
+     */
+    rangesOn?(stored: readonly Message[]): readonly { start: number; before: readonly Message[]; messages: readonly Message[] }[] | null
 }
 
 export interface WorkingSetCommit {
@@ -724,6 +856,8 @@ export interface PersistentRevisionReader {
     readConversationMessageMetadataWindow?(
         input: ConversationWindowQuery,
     ): Promise<Versioned<ConversationMessageMetadataWindow> | null>
+    /** The named fields of a character that it has, for a caller that needs no other. The store may answer with more. */
+    readCharacterFields?(id: string, fields: readonly string[]): Promise<Versioned<Partial<CharacterDetail>> | null>
     readPluginStorageValues(query: PluginStorageValueQuery): Promise<PluginStorageValuePage>
     queryPluginStorage(owner?: string): Promise<PluginStorageCatalog>
     readPluginStorage(owner: string, key: string): Promise<Versioned<unknown> | null>
@@ -745,6 +879,41 @@ export interface PersistentRevisionReader {
 
 export interface PersistentRevisionLease extends PersistentRevisionReader {
     release(): Promise<void>
+    /** Drops what the lease was opened with. Its reads go to the store from then on. */
+    dropHeldReads?(): void
+}
+
+/** A read of the reader method with the same name, by all of its arguments. */
+export type HeldRevisionQuery =
+    | { readonly read: 'workingSetChanges'; readonly afterRevision: DataRevision; readonly afterKey: ContentChangeKey | null; readonly limit: number }
+    | { readonly read: 'conversationMetadata'; readonly characterId: string; readonly conversationId: string }
+    | { readonly read: 'conversationWindow'; readonly query: ConversationWindowQuery }
+    | { readonly read: 'rootSelection'; readonly selection: Omit<RootSelection<keyof PersistentRoot, RootMemberField>, 'members'>
+        & { readonly members?: Readonly<Record<string, readonly string[]>> } }
+    | { readonly read: 'characterFields'; readonly id: string; readonly fields: readonly string[] }
+
+/** Asks a committing command to read `reads` on a lease of the revision it reaches. The page names the lease. */
+export interface HeldRevisionRequest {
+    readonly lease: string
+    readonly document: string
+    readonly reads: readonly HeldRevisionQuery[]
+}
+
+/** What the command answers: the reads asked for and those of the fields it changed. */
+export interface HeldRevision {
+    readonly lease: string
+    readonly revision: DataRevision
+    readonly libraryIdentity: string
+    /** `value` is null for a read that found nothing. A read that was too large or failed is `leftOut` and has none. */
+    readonly reads: readonly (HeldRevisionQuery & { readonly value?: unknown; readonly leftOut?: boolean })[]
+}
+
+export interface HeldRevisionStore {
+    request(reads: readonly HeldRevisionQuery[]): HeldRevisionRequest
+    /** The lease of an answer. It serves the reads it was opened with and asks the store for every other one. */
+    open(answer: HeldRevision): PersistentRevisionLease
+    /** Ends the lease of a request that no answer opened, also one that its command has not made yet. */
+    abandon(request: HeldRevisionRequest): Promise<void>
 }
 
 export interface PersistentDatabaseReplacementStage {
@@ -753,7 +922,10 @@ export interface PersistentDatabaseReplacementStage {
 }
 
 export interface PersistentDataStore {
+    readonly nativeReceive?: NativeReceiveStore
     readonly messageMetadataReadMode?: 'projected' | 'materialized'
+    /** Present only where commands of the app core commit. */
+    readonly heldRevisions?: HeldRevisionStore
     lwwBindingState?(): Promise<{ targetAuthority: string }>
     lwwReadOutbox?(request: LwwOutboxRequest): Promise<LwwOutboxPage>
     lwwCommitReplacement?(request: LwwReplacementRequest): Promise<{ revision: DataRevision }>
@@ -770,6 +942,7 @@ export interface PersistentDataStore {
     readRevision(): Promise<DataRevision>
     /** Stable across ordinary writes, changed by a full library replacement. */
     readLibraryIdentity?(): Promise<string>
+    rebaseConversationHistory?(request: ConversationHistoryRebaseRequest): Promise<ConversationHistoryMapping>
     queryPresets(): Promise<PresetCatalog>
     readPreset(id: string): Promise<Versioned<botPreset> | null>
     queryCharacters(input: CharacterQuery): Promise<CharacterPage>
@@ -806,6 +979,10 @@ export interface PersistentDataStore {
         expectedRevision: DataRevision,
     ): Promise<{ revision: DataRevision }>
     commit(input: WorkingSetCommit): Promise<{ revision: DataRevision }>
+    readNativeReceiveEvidence?(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence>
+    archiveReconcileHistories?(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]>
+    hydrateArchiveReconcile?(characterId: string, signal?: AbortSignal): Promise<void>
+    reconcileArchivedCharacter?(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult>
     archivePreview(characterId: string): Promise<ArchivePreview>
     archiveCharacter(
         characterId: string,
@@ -833,6 +1010,8 @@ export interface PersistentDataStore {
     ): Promise<{ revision: DataRevision }>
     materializeDatabase(revision?: DataRevision): Promise<Database>
     acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease>
+    /** Pins the revision that is current now, which the lease names. */
+    acquireCurrentRevision(): Promise<PersistentRevisionLease>
 }
 
 /** The store's current revision. */

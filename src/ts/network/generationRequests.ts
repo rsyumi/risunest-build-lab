@@ -24,7 +24,7 @@ export interface GenerationRequest {
     truncated: boolean
     format?: string
     modelId?: string
-    native?: WeakRef<NativeLog>
+    native?: { deref(): Pick<NativeLog, 'url' | 'response'> | undefined }
 }
 
 // This history belongs to the message inspector. It is never returned by the plugin fetch log API.
@@ -50,20 +50,36 @@ function remember(id: string, request: GenerationRequest) {
 
 const loggedObjects = new WeakMap<object, WeakRef<GenerationRequest>>()
 
-export function rememberGenerationRequest(entry: NativeLog, body = entry.body, source?: object) {
-    if (!entry.chatId || !body) return
+export function rememberGenerationRequest(entry: NativeLog, source?: object) {
+    if (!entry.chatId || !entry.body) return
     // A batch response can log the original request object again when polling completes.
     const existing = source && loggedObjects.get(source)?.deref()
     if (existing && recent.some(item => item.id === entry.chatId && item.request === existing)) {
         existing.native = new WeakRef(entry)
         return
     }
-    const request = rememberRequestBody(entry.chatId, body, { native: new WeakRef(entry) })
+    const request = rememberRequestBody(entry.chatId, entry.body, { native: new WeakRef(entry) })
     if (source && request) loggedObjects.set(source, new WeakRef(request))
 }
 
 export function requestsForGeneration(id?: string): GenerationRequest[] {
     return recent.filter(item => item.id === id).map(item => item.request)
+}
+
+/** The requests of a reply in the app. The plugins of this page report their own, and the others stay in the app process. */
+export async function requestsOfReply(id: string | undefined, answeredByPlugin: boolean): Promise<GenerationRequest[]> {
+    if (!id) return []
+    const { nativeGenerationRequests } = await import('../storage/nativeGeneration')
+    let sent: GenerationRequest[] = []
+    try {
+        sent = (await nativeGenerationRequests(id)).map(({ body, truncated, url, response }) =>
+            ({ body, truncated, native: { deref: () => ({ url, response }) } }))
+    } catch (error) {
+        if (!requestsForGeneration(id).length) throw error
+    }
+    const reported = requestsForGeneration(id)
+    // The model that answered was asked last.
+    return answeredByPlugin ? [...sent, ...reported] : [...reported, ...sent]
 }
 
 const secret = /^(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|continuation[_-]?token|client[_-]?secret|password)$/i

@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { createConversationOperationContext, type ConversationCommitObserver } from './conversationOperationContext'
+import type { requestDataResponse } from './request/request'
 
 const mocks = vi.hoisted(() => ({
     iosDependencies: undefined as any,
@@ -15,13 +16,14 @@ const mocks = vi.hoisted(() => ({
     realTriggers: false,
     authorityEpoch: 0,
     diagnosticAuthorityError: null as Error | null,
-    completionRequest: null as null | (() => Promise<{ type: 'success' | 'fail', result: string }>),
+    completionRequest: null as null | (() => Promise<requestDataResponse>),
     modelRequests: [] as any[],
     presetActivationCount: 0,
     presetActivation: null as null | (() => Promise<void> | void),
     outputTrigger: null as null | ((chat: any) => Promise<any> | any),
     outputTriggerReturnsNull: false,
     tokenizeResult: null as Promise<number> | null,
+    chatTokens: null as null | ((chat: any) => number),
     inlay: null as null | ((data: string) => { text: string, promise?: Promise<string> }),
     inlayAsset: null as any,
     caption: vi.fn(async (_image: string | Uint8Array) => [{ generated_text: 'synthetic caption' }]),
@@ -83,6 +85,7 @@ vi.mock('../iosNative', async (importOriginal) => {
     }
 })
 vi.mock('../tokenizer', async () => (await import('./tests/sendChatTestHarness')).tokenizerModule({
+    tokenizeChat: async (chat) => mocks.chatTokens?.(chat) ?? 1,
     tokenize: vi.fn(async () => {
         mocks.events.push('tokenize-result')
         return mocks.tokenizeResult ? await mocks.tokenizeResult : 1
@@ -101,8 +104,10 @@ vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarn
     if (purpose === 'emotion') {
         mocks.events.push('igp-request')
         // The provider answers with a list of choices unless the caller asks for one reply.
-        if (!(request as { noMultiGen?: boolean }).noMultiGen) return { type: 'multiline', result: [['char', '|igp'], ['char', '|other']] }
-        return mocks.completionRequest ? await mocks.completionRequest() : { type: 'success', result: '|igp' }
+        if (!(request as { noMultiGen?: boolean }).noMultiGen) {
+            return { type: 'multiline', result: [['char', '|igp'], ['char', '|other']] } satisfies requestDataResponse
+        }
+        return mocks.completionRequest ? await mocks.completionRequest() : { type: 'success', result: '|igp' } satisfies requestDataResponse
     }
     mocks.modelRequestCount += 1
     mocks.modelRequests.push(request)
@@ -110,6 +115,7 @@ vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarn
         ? mocks.modelResponse()
         : mocks.modelResponse
 })))
+vi.mock('./nativeImage', async () => (await import('./tests/sendChatTestHarness')).nativeImageModule())
 vi.mock('./stableDiff', async () => (await import('./tests/sendChatTestHarness')).stableDiffModule())
 vi.mock('./scripts', async () => (await import('./tests/sendChatTestHarness')).scriptsModule({
     processScriptFull: mocks.processScriptFull,
@@ -220,6 +226,7 @@ import { supaMemory } from './memory/supaMemory'
 import { SelectedConversationPromotionStaleError } from '../storage/activeWorkingSet.svelte'
 import { createLeaseStub } from '../storage/persistentDataStore.testSupport'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
+import { getModelInfo, LLMFlags } from '../model/modellist'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { activeRerollConversations } from '../durableReroll'
 import { doingChat, sendChat } from './index.svelte'
@@ -391,6 +398,7 @@ describe('sendChat generation session integration', () => {
         mocks.outputTrigger = null
         mocks.outputTriggerReturnsNull = false
         mocks.tokenizeResult = null
+        mocks.chatTokens = null
         mocks.inlay = null
         mocks.inlayAsset = null
         mocks.caption.mockClear()
@@ -547,7 +555,7 @@ describe('sendChat generation session integration', () => {
         expect(get(doingChat)).toBe(false)
     })
 
-    it.each(['success', 'refusal', 'failure'] as const)('records auxiliary completion work and preserves output and cleanup on %s', async (outcome) => {
+    it.each(['success', 'reported failure', 'failure'] as const)('records auxiliary completion work and preserves output and cleanup on %s', async (outcome) => {
         const { session } = installDatabase()
         mocks.selectedTarget = { characterId: 'character-a', conversationId: 'chat-a' }
         mocks.outputTriggerReturnsNull = true
@@ -559,7 +567,8 @@ describe('sendChat generation session integration', () => {
             entered.resolve()
             await finish.promise
             if (outcome === 'failure') throw failure
-            return { type: outcome === 'refusal' ? 'fail' : 'success', result: '|auxiliary' }
+            if (outcome === 'reported failure') return { type: 'fail', result: 'Synthetic auxiliary failure' }
+            return { type: 'success', result: '|auxiliary' }
         }
         const sending = sendChat()
         await entered.promise
@@ -622,6 +631,32 @@ describe('sendChat generation session integration', () => {
             phase: 'prompt-preparation', edge: 'exit', outcome: 'failed', reason: 'token-limit',
         }))
         expect(mocks.modelRequestCount).toBe(0)
+    })
+
+    it('sends no image of a message that the last token check took out', async () => {
+        const { currentCharacter } = installDatabase(makeChat([
+            { role: 'user', data: 'oldest {{inlay::first}}', chatId: 'text-and-image' },
+            { role: 'user', data: '{{inlay::second}}', chatId: 'image-only' },
+            { role: 'user', data: 'newest', chatId: 'newest' },
+        ]))
+        mocks.inlayAsset = { type: 'image', data: 'data:image/png;base64,iVBORw0KGgoH', width: 8, height: 8 }
+        const modelInfo = vi.mocked(getModelInfo)
+        const initial = modelInfo.getMockImplementation()!
+        modelInfo.mockImplementation(() => ({ flags: [LLMFlags.hasImageInput] }) as any)
+        onTestFinished(() => { modelInfo.mockImplementation(initial) })
+        // The depth prompt joins the request after the history was trimmed to the context.
+        currentCharacter.depth_prompt = { depth: 0, prompt: 'depth' }
+        const tokens = (chat: any) => (chat.content === 'depth' ? 80 : chat.content ? 10 : 0) + 30 * (chat.multimodals?.length ?? 0)
+        mocks.chatTokens = tokens
+        DBState.db.maxResponse = 0
+        DBState.db.maxContext = 130
+
+        await expect(sendChat()).resolves.toBe(true)
+
+        const { formated } = mocks.modelRequests[0]
+        expect(formated.map((chat: any) => [chat.content, chat.multimodals?.length ?? 0])).toEqual([['', 1], ['newest', 0], ['depth', 0]])
+        expect(formated.reduce((sum: number, chat: any) => sum + tokens(chat), 0)).toBe(120)
+        expect(DBState.db.characters[0].chats[0].message.at(-1)?.generationInfo?.inputTokens).toBe(120)
     })
 
     it('caps the local caption image without changing the stored attachment', async () => {

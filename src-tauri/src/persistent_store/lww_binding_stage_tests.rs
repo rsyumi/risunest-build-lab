@@ -71,8 +71,47 @@ fn staging_is_incoming_only_and_does_not_remap_active_retired_ids_or_issue_stamp
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_source_units WHERE staging_id=?1", [&stage.staging_id], |r| r.get::<_,i64>(0)).unwrap(), incoming.len() as i64);
 }
 
+/// Binding activation creates held rows without a transport receipt. A later page or
+/// generation-finish drain must still publish them and report their effects.
+fn finish_binding_holds(store: &mut PersistentStore, parent: Option<Header>, expected: &str) {
+    use super::super::tests::{begin_kernel_from, seal_kernel};
+    use crate::persistent_store::receive_batches::*;
+    let source = match &parent {
+        Some(header) => Source::Staged { header: header.clone() },
+        None => Source::Drain { binding_authority: store.lww_binding_authority().unwrap() },
+    };
+    let cap = begin_kernel_from(store, source);
+    assert_eq!(seal_kernel(store, &cap), Outcome::Processed);
+    let roots = store.read_native_receive_state(&cap).unwrap().roots.unwrap();
+    assert_eq!(roots.library.disposition_pages.0, 0);
+    let mut previous_digest = "0".repeat(64);
+    let mut affected = false;
+    for ordinal in 0..roots.library.pages.0 {
+        let read = ReadPage { capability: cap.clone(), partition: Partition::Library, kind: PageKind::Effects,
+            ordinal: ordinal.into(), previous_digest };
+        let HistoryPage::Effects { page, digest } = store.read_native_receive_page(&read).unwrap()
+            else { panic!("expected library effects") };
+        affected |= page.effects.iter().any(|effect| effect.affected && effect.key == expected);
+        previous_digest = digest;
+    }
+    assert!(affected, "missing projected message effect for {expected}");
+    let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    let projection = store.read_native_receive_evidence(&lease).unwrap();
+    store.release_revision(&lease).unwrap();
+    let delivery = DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection };
+    store.acknowledge_native_receive_delivery(&delivery).unwrap();
+    if let Some(header) = parent { store.lww_finish_native_receive(&header, &cap).unwrap(); }
+    let retire = RetireRequest { capability: cap.clone(), roots };
+    assert!(matches!(store.retire_native_receive(None, &retire).unwrap(), RetireResult::Retired));
+    assert!((0..100).any(|_| store.cleanup_native_receive(&cap).unwrap()));
+}
+
 #[test]
 fn held_children_survive_activation_restart_and_project_on_parent_arrival_without_restamping() {
+    for compact in [false, true] { check_held_children(compact); }
+}
+
+fn check_held_children(compact: bool) {
     let dir = tempfile::tempdir().unwrap(); let mut store = PersistentStore::open(dir.path()).unwrap();
     let mut messages = change(&["messages","missing","chat"], Value::Null);
     messages.value = message_value(&store, &[json!({"role":"user","data":"synthetic-message","chatId":"m"})]);
@@ -84,10 +123,16 @@ fn held_children_survive_activation_restart_and_project_on_parent_arrival_withou
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_receive_rows WHERE status='held'", [], |r| r.get::<_,i64>(0)).unwrap(), 3);
     drop(store); let mut store = PersistentStore::open(dir.path()).unwrap();
     let receive = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: uuid::Uuid::new_v4().to_string() };
-    store.lww_stage_receive(&StageReceive { header: receive.clone(), changes: vec![change(&["exists","character","missing"], json!({"type":"character"}))], progress: Progress {kind:"server".into(),cursor:1.into(),writer_id:None}, admitted_time_upper_ms:7.into() }).unwrap();
-    let result = store.lww_apply_receive(&ApplyReceive { header: receive.clone(), generating:vec![] }).unwrap();
-    store.lww_finish_receive(&receive).unwrap();
-    assert!(result.held_keys.is_empty()); assert!(result.affected_keys.contains(&messages.key));
+    let page = StageReceive { header: receive.clone(), changes: vec![change(&["exists","character","missing"], json!({"type":"character"}))], progress: Progress {kind:"server".into(),cursor:1.into(),writer_id:None}, admitted_time_upper_ms:7.into() };
+    if compact {
+        store.lww_stage_receive_source(&page).unwrap();
+        finish_binding_holds(&mut store, Some(receive), messages.key.as_str());
+    } else {
+        store.lww_stage_receive(&page).unwrap();
+        let result = store.lww_apply_receive(&ApplyReceive { header: receive.clone(), generating:vec![] }).unwrap();
+        store.lww_finish_receive(&receive).unwrap();
+        assert!(result.held_keys.is_empty()); assert!(result.affected_keys.contains(&messages.key));
+    }
     let value = catalog(&store, &active_generation(&store.connection).unwrap());
     assert_eq!(value["characters"][0]["chats"][0]["name"], "held-name");
     assert_eq!(value["characters"][0]["chats"][0]["message"][0]["data"], "synthetic-message");
@@ -99,6 +144,10 @@ fn held_children_survive_activation_restart_and_project_on_parent_arrival_withou
 
 #[test]
 fn held_message_deferred_during_generation_projects_after_restart_and_drain_without_restamping() {
+    for compact in [false, true] { check_deferred_message(compact); }
+}
+
+fn check_deferred_message(compact: bool) {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
     let mut messages=change(&["messages","missing","chat"],Value::Null);
     messages.value=message_value(&store,&[json!({"data":"deferred-held-message","chatId":"m"})]);
@@ -112,8 +161,12 @@ fn held_message_deferred_during_generation_projects_after_restart_and_drain_with
     assert_eq!(store.connection.query_row("SELECT count(*) FROM messages",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     store.lww_finish_receive(&receive).unwrap();
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
-    let drained=store.lww_drain_deferred(&ApplyReceive{header:Header{binding_authority:store.lww_binding_authority().unwrap(),request_id:uuid::Uuid::new_v4().to_string()},generating:vec![]}).unwrap();
-    assert!(drained.deferred_keys.is_empty()); assert!(drained.affected_keys.contains(&messages.key));
+    if compact {
+        finish_binding_holds(&mut store, None, messages.key.as_str());
+    } else {
+        let drained=store.lww_drain_deferred(&ApplyReceive{header:Header{binding_authority:store.lww_binding_authority().unwrap(),request_id:uuid::Uuid::new_v4().to_string()},generating:vec![]}).unwrap();
+        assert!(drained.deferred_keys.is_empty()); assert!(drained.affected_keys.contains(&messages.key));
+    }
     let value=catalog(&store,&active_generation(&store.connection).unwrap());
     assert_eq!(value["characters"][0]["chats"][0]["message"][0]["data"],"deferred-held-message");
     assert_eq!(read_unit(&store.connection,&messages.key).unwrap(),Some((messages.stamp.clone(),messages.value.clone())));
@@ -280,6 +333,24 @@ fn staging_database_lives_in_app_scratch_beside_a_crash_leftover_and_is_removed(
     assert_eq!(std::fs::read_dir(&scratch_root).unwrap().count(),1);
 }
 
+/// The log of a stage can hold a whole library, and every command of the page waits behind hide.
+#[test]
+fn hide_does_not_wait_for_the_checkpoint_of_a_stage() {
+    use crate::persistent_store::{later_checkpoint::Pace, CheckpointMode};
+    let dir = tempfile::tempdir().unwrap(); let mut store = PersistentStore::open(dir.path()).unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    store.run_checkpoints_later(Box::new(|| Some(Box::new(()))), Pace { pause: hour, longest: hour, again: hour });
+    let (header, inspection) = context(&store);
+    let mut job = store.open_native_job_store().unwrap();
+    let (hidden, answered) = std::sync::mpsc::channel();
+    DURING_STAGE_CHECKPOINT.with(|during| during.replace(Some(Box::new(move || {
+        std::thread::spawn(move || { let _ = hidden.send(store.checkpoint_or_passive(CheckpointMode::Truncate)); });
+        answered.recv_timeout(std::time::Duration::from_secs(30)).expect("hide waited for the stage").unwrap();
+    }))));
+    job.lww_stage_binding_units(&header, &inspection, &[change(&["root","language"], json!("remote"))], 7.into()).unwrap();
+    assert!(DURING_STAGE_CHECKPOINT.with(|during| during.take()).is_none());
+}
+
 #[test]
 fn crash_after_atomic_copy_retains_exact_receipt_before_caller_registration() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
@@ -430,7 +501,7 @@ fn uncertain_target_activation_replays_device_intent_without_replacing_later_edi
     let rows=super::super::intent_rows::write(&mut store.device_store_mut().unwrap().connection,&activation.request_id,"target",source.iter().map(super::super::intent_rows::target_row)).unwrap();
     let intent=super::super::Intent::Target{device_revision: super::super::device_revision(store.device_store().unwrap().connection()).unwrap(),staging_id:stage.staging_id.clone(),changes:rows};
     let (stamp,digest)=store.reserve_intent(&activation,&intent).unwrap();
-    let result=commit::replace_commit_lww(&mut store.connection,&store.repository_root,&stage.staging_id,&activation,&stamp,&digest,&[],true,&source,None,None,None).unwrap();
+    let result=commit::replace_commit_lww(&mut store.connection,&store.request_history,&store.repository_root,&stage.staging_id,&activation,&stamp,&digest,&[],true,&source,None,None,None).unwrap();
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     assert_eq!(store.revision().unwrap(),result.revision);
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_receive_rows WHERE status='held'",[],|r|r.get::<_,i64>(0)).unwrap(),1);

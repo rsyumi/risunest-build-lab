@@ -24,6 +24,7 @@ const leaseMembers = {
     readConversationMetadata: 'method',
     readConversationWindow: 'method',
     readConversationMessageMetadataWindow: 'optional',
+    readCharacterFields: 'optional',
     readPluginStorageValues: 'method',
     queryPluginStorage: 'method',
     readPluginStorage: 'method',
@@ -35,11 +36,14 @@ const leaseMembers = {
     readWorkingSetChangePage: 'optional',
     readWorkingSetRootChanges: 'optional',
     release: 'method',
+    dropHeldReads: 'optional',
 } satisfies MemberKind<PersistentRevisionLease>
 
 // Every store member, for the same reason.
 const storeMembers = {
+    nativeReceive: 'optional',
     messageMetadataReadMode: 'optional',
+    heldRevisions: 'optional',
     lwwBindingState: 'optional',
     lwwReadOutbox: 'optional',
     lwwCommitReplacement: 'optional',
@@ -52,6 +56,11 @@ const storeMembers = {
     readRootSelection: 'method',
     readRevision: 'method',
     readLibraryIdentity: 'optional',
+    rebaseConversationHistory: 'optional',
+    readNativeReceiveEvidence: 'optional',
+    archiveReconcileHistories: 'optional',
+    hydrateArchiveReconcile: 'optional',
+    reconcileArchivedCharacter: 'optional',
     queryPresets: 'method',
     readPreset: 'method',
     queryCharacters: 'method',
@@ -82,6 +91,7 @@ const storeMembers = {
     replaceFromDatabase: 'method',
     materializeDatabase: 'method',
     acquireRevision: 'method',
+    acquireCurrentRevision: 'method',
 } satisfies MemberKind<PersistentDataStore>
 
 function createStub<T, Extra extends object>(
@@ -120,11 +130,18 @@ export function createLeaseStub<Extra extends object = {}>(
 /**
  * A store built from `members`, plus `extra` own keys that the code under test reads beside the
  * store interface. An omitted method throws `unexpected call: <name>`, and an omitted optional
- * member stays absent, as on a store without that capability.
+ * member stays absent, as on a store without that capability. A stub that pins revisions pins the
+ * one its `readRevision` names as the current one, unless `acquireCurrentRevision` is given.
  */
 export function createStoreStub<Extra extends object = {}>(
     members: Partial<PersistentDataStore>,
     extra?: Extra,
 ): PersistentDataStore & Extra {
-    return createStub<PersistentDataStore, Extra>(storeMembers, members, extra ?? {} as Extra)
+    const store: PersistentDataStore & Extra = createStub<PersistentDataStore, Extra>(storeMembers, {
+        ...(members.acquireRevision && {
+            acquireCurrentRevision: async () => store.acquireRevision(await store.readRevision()),
+        }),
+        ...members,
+    }, extra ?? {} as Extra)
+    return store
 }

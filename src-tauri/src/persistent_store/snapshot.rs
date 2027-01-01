@@ -1,4 +1,5 @@
 use super::portable::GenerationReader;
+use super::later_checkpoint::LaterCheckpoint;
 use super::record_fields::{RecordFamily, RecordOwner};
 use super::snapshot_archive::Archive;
 use super::{
@@ -15,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -39,9 +40,24 @@ pub(crate) struct ActiveReaderRegistry {
     count: AtomicUsize,
     deferred_asset_inventories: AtomicUsize,
     detached_asset_roots: Mutex<HashMap<String, AssetRootSet>>,
+    /// Set for a library that the app holds open. Every store and reader of it shares this registry.
+    pub(super) later_checkpoint: OnceLock<Arc<LaterCheckpoint>>,
 }
 
 impl ActiveReaderRegistry {
+    /// Leaves the checkpoint after a release to a later moment, where the library has one.
+    pub(super) fn checkpoint_later(&self) -> bool {
+        self.later_checkpoint.get().map(LaterCheckpoint::note).is_some()
+    }
+
+    /// Runs a checkpoint that its caller waits for, in place of a later one.
+    pub(super) fn checkpoint_now<T>(&self, checkpoint: impl FnOnce() -> T) -> T {
+        match self.later_checkpoint.get() {
+            Some(later) => later.replaced_by(checkpoint),
+            None => checkpoint(),
+        }
+    }
+
     /// Short local captures pin their referenced objects incrementally. During
     /// that interval GC/eviction must defer instead of rescanning the full asset
     /// library on every small edit. Register under the repository mutation lock.
@@ -125,6 +141,11 @@ pub(crate) struct RevisionReadLease {
 }
 
 impl RevisionReadLease {
+    /// Renames a lease nothing knows yet.
+    pub(super) fn set_name(&mut self, name: &str) {
+        self.lease = name.to_owned();
+    }
+
     pub(crate) fn active_readers(&self) -> Arc<ActiveReaderRegistry> {
         Arc::clone(&self.active_readers)
     }
@@ -472,9 +493,11 @@ pub(super) fn sweep_temporary_generations(
     Ok(())
 }
 
+/// Pins the current revision, or fails when it is not the `expected` one. Both happen in one read
+/// transaction, so a commit of another connection cannot come between them.
 pub(super) fn acquire_revision(
     database_path: &Path,
-    revision: i64,
+    expected: Option<i64>,
     active_readers: Arc<ActiveReaderRegistry>,
 ) -> StoreResult<(String, RevisionReadLease)> {
     let repository_root = repository_root_from_database_path(database_path)?;
@@ -483,6 +506,7 @@ pub(super) fn acquire_revision(
     let acquired_at = Instant::now();
     let target = (|| -> StoreResult<ReadTarget> {
         let actual = current_revision(&connection)?;
+        let revision = expected.unwrap_or(actual);
         if actual != revision {
             return Err(StoreError::RevisionConflict {
                 expected: revision,
@@ -516,7 +540,7 @@ pub(super) fn acquire_revision(
             return Err(error);
         }
     };
-    let lease = format!("snapshot-{revision}-{}", Uuid::new_v4());
+    let lease = format!("snapshot-{}-{}", target.revision, Uuid::new_v4());
     active_readers.register();
     Ok((
         lease.clone(),

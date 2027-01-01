@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import type { PlatformShape } from 'src/ts/platform.testSupport'
+
+const state = vi.hoisted(() => ({ platform: { runtime: 'web', os: 'windows' } as PlatformShape, database: {} }))
 
 vi.mock('./storage/deviceMarkers', () => ({
     getDeviceMarkers: () => ({ getItem: () => null, setItem: () => {}, flush: async () => {} }),
@@ -9,8 +12,8 @@ vi.mock('./stores.svelte', async () => {
     const { createAlertQueue } = await import('./alertQueue')
     return { alertStore: createAlertQueue({ type: 'none', msg: '' }, { gapMs: 0 }) }
 })
-vi.mock('./storage/database.svelte', () => ({ getDatabase: vi.fn(() => ({})) }))
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
+vi.mock('./storage/database.svelte', () => ({ getDatabase: vi.fn(() => state.database) }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => state.platform))
 
 import { alertStore } from './stores.svelte'
 import { alertClear, alertError } from './alert'
@@ -89,5 +92,17 @@ describe('error dialogs for failed requests', () => {
     ])('adds the network help to the %s fetch failure', (_engine, message) => {
         alertError(new TypeError(message))
         expect(get(alertStore)).toMatchObject({ type: 'error', msg: message, submsg: language.errors.networkFetchWeb })
+    })
+
+    it.each([
+        ['web', language.errors.networkFetchPlain],
+        ['tauri', language.errors.networkFetch],
+    ] as const)('blames direct requests only where the %s build offers them', (runtime, submsg) => {
+        state.platform = { runtime, os: 'windows' }
+        state.database = { usePlainFetch: true }
+        alertError(new TypeError('Failed to fetch'))
+        expect(get(alertStore)).toMatchObject({ type: 'error', submsg })
+        state.platform = { runtime: 'web', os: 'windows' }
+        state.database = {}
     })
 })

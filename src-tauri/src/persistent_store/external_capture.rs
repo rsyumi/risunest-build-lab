@@ -738,7 +738,7 @@ impl PersistentStore {
     }
 
     fn invalidate_unreferenced_candidate(&mut self, candidate: &Candidate) -> StoreResult<()> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         if external_storage_state::capture_has_consumers(&tx, &candidate.id)? {
             return Err(invalid("Referenced capture cache is unavailable"));
         }
@@ -809,7 +809,7 @@ impl PersistentStore {
     }
 
     fn cleanup_terminal_capture_references(&mut self) -> StoreResult<()> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         let terminal = {
             let mut query = tx.prepare(
                 "SELECT r.capture_id,r.job_id FROM external_storage_capture_refs r JOIN external_storage_jobs j ON j.id=r.job_id WHERE j.phase IN ('complete','cancelled','stale') ORDER BY r.capture_id,r.job_id LIMIT ?1",
@@ -836,7 +836,7 @@ impl PersistentStore {
         let mut removed = 0;
         let mut paths = Vec::new();
         {
-            let tx = self.connection.transaction()?;
+            let tx = crate::sqlite_open::write_transaction(&self.connection)?;
             let candidates = {
                 let mut query = tx.prepare(
                     "SELECT c.id,c.identity,f.catalog_path FROM external_storage_captures c LEFT JOIN external_storage_capture_files f ON f.capture_id=c.id WHERE c.id!=?1 AND NOT EXISTS(SELECT 1 FROM external_storage_capture_refs r WHERE r.capture_id=c.id) ORDER BY c.rowid LIMIT ?2",
@@ -1249,7 +1249,7 @@ impl PersistentStore {
         let scope_hex = hex::encode(scope_id);
         let root = self.repository_root.join("external-storage");
         if let Some((candidate, catalog)) = self.validated_candidate(&identity, &scope_hex)? {
-            let tx = self.connection.transaction()?;
+            let tx = crate::sqlite_open::write_transaction(&self.connection)?;
             content_change_index::commit_cursor(
                 &tx,
                 consumer,
@@ -1397,7 +1397,7 @@ impl PersistentStore {
         if owner.is_empty() {
             return Err(invalid("Missing capture owner"));
         }
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM external_storage_captures WHERE id=?1)",
             [capture],
@@ -1419,7 +1419,7 @@ impl PersistentStore {
         capture: &str,
         owner: &str,
     ) -> StoreResult<bool> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM external_storage_jobs WHERE id=?1 AND phase NOT IN ('complete','cancelled','stale'))",
             [owner], |row| row.get(0),

@@ -1,7 +1,7 @@
 //! Every SQLite database the application opens is named through here, so all
 //! connections to one file agree on the path SQLite sees.
 
-use rusqlite::{Connection, OpenFlags, Result};
+use rusqlite::{Connection, OpenFlags, Result, Transaction, TransactionBehavior};
 use std::path::Path;
 
 pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
@@ -13,6 +13,34 @@ pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
 
 pub(crate) fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection> {
     Connection::open_with_flags(sqlite_path(path.as_ref()), flags)
+}
+
+/// A transaction that reads before it writes. It takes the write lock at its start: a transaction that has read
+/// already gets no wait for that lock, but fails at once when another connection has saved since.
+pub(crate) fn write_transaction(connection: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+}
+
+/// Lets another connection save when the next write of `connection` is prepared. A transaction that reads first has
+/// read by then. The answer tells whether there was such a write.
+#[cfg(test)]
+pub(crate) fn save_beside_next_write(connection: &Connection) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let other = open(connection.path().unwrap()).unwrap();
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let reached = std::sync::Arc::new(AtomicBool::new(false));
+    let first = reached.clone();
+    connection.authorizer(Some(move |context: AuthContext<'_>| {
+        let writes = matches!(context.action, AuthAction::Insert { .. } | AuthAction::Update { .. } | AuthAction::Delete { .. });
+        if writes && !first.swap(true, Ordering::AcqRel) {
+            // The same number again is a commit of its own. It is refused when the transaction holds the write lock.
+            let version: i64 = other.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+            let _ = other.pragma_update(None, "user_version", version);
+        }
+        Authorization::Allow
+    })).unwrap();
+    reached
 }
 
 /// Free pages one pass of `free_pages` returns to the file system.

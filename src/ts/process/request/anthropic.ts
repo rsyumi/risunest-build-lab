@@ -13,7 +13,7 @@ import { extractJSON } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
 import { toolArgumentsObject } from "../mcp/toolArguments"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from './shared'
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly } from './shared'
 
 interface Claude3TextBlock {
     type: 'text',
@@ -77,7 +77,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
     const useStreaming = arg.useStreaming
     const ollamaCloudAnthropic = aiModel === 'ollama-cloud'
     let replacerURL = arg.customURL ?? ('https://api.anthropic.com/v1/messages')
-    let apiKey = arg.key || ((aiModel === 'reverse_proxy') ? db.proxyKey : db.claudeAPIKey)
+    let apiKey = usesCustomModelKeyOnly(aiModel) ? arg.key ?? '' : arg.key || ((aiModel === 'reverse_proxy') ? db.proxyKey : db.claudeAPIKey)
     const maxTokens = arg.maxTokens
     if(aiModel === 'reverse_proxy' && db.autofillRequestUrl){
         if(replacerURL.endsWith('v1')){
@@ -934,7 +934,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                 let text = ''
                 let reader = res.body.getReader()
                 let parserData = ''
-                const decoder = new TextDecoder()
+                let decoder = new TextDecoder()
                 const parseEvent = ((e:string) => {
                     try {               
                         const parsedData = JSON.parse(e)
@@ -988,7 +988,6 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                 })
                 let breakWhile = false
                 let i = 0;
-                let prevText = ''
                 while(true){
                     try {
                         if(arg?.abortSignal?.aborted || breakWhile){
@@ -1001,12 +1000,11 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                         parserData += decoder.decode(value, { stream: true })
                         let parts = parserData.split('\n')
                         for(;i<parts.length-1;i++){
-                            prevText = text
                             if(parts?.[i]?.startsWith('data: ')){
                                 const d = await parseEvent(parts[i].slice(6))
                                 if(d === 'overload'){
                                     parserData = ''
-                                    prevText = ''
+                                    decoder = new TextDecoder()
                                     text = ''
                                     thinking = false
                                     i = 0
@@ -1023,7 +1021,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                                     })
                             
                                     if(res.status !== 200){
-                                        prevText = await textifyReadableStream(res.body)
+                                        text = await textifyReadableStream(res.body)
                                         breakWhile = true
                                         break
                                     }
@@ -1033,8 +1031,6 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                                 }
                             }
                         }
-                        i--;
-                        text = prevText
 
                         controller.enqueue({
                             "0": text
@@ -1168,7 +1164,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                             arg: content.input
                         },
                         response: used
-                    })
+                    }, arg.toolCallTarget)
                 }
             }
 

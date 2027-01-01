@@ -57,6 +57,13 @@ describe('native network settings', () => {
         inputs[0].checked = true; inputs[0].dispatchEvent(new Event('change', { bubbles: true })); await settle()
         expect(mock.call).toHaveBeenCalledWith({ op: 'configure', settings: { ...settings, enabled: true } })
     })
+    it('no longer says that requests are deleted once logs are kept', async () => {
+        expect(host.textContent).toContain(t.notice)
+        const retention = host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1]
+        retention.checked = true; retention.dispatchEvent(new Event('change', { bubbles: true })); await settle()
+        expect(host.textContent).not.toContain(t.notice)
+        expect(host.textContent).toContain(t.retainedNotice)
+    })
     it('configures the shared buffer with the approved presets', async () => {
         const select = host.querySelector<HTMLSelectElement>('#network-bufferMib')!
         expect(select.value).toBe('32')

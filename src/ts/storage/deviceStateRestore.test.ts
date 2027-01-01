@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
     flush: vi.fn(async () => {}), reload: vi.fn(async () => {}),
-    settings: vi.fn(() => ({ nativeFileLogEnabled: false })), updates: vi.fn(),
+    settings: vi.fn(() => ({ nativeFileLogEnabled: false, luaMemoryLimitMiB: 768 })), updates: vi.fn(),
     hub: vi.fn(),
 }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
@@ -18,7 +18,7 @@ import { flushDeviceStateBeforeRestore, refreshDeviceStateAfterRestore } from '.
 
 describe('restored device runtime state', () => {
     beforeEach(() => vi.clearAllMocks())
-    it('flushes before restore and reapplies the restored hub and native log preference', async () => {
+    it('flushes before restore and reapplies the restored hub, Lua limit and native log preference', async () => {
         await flushDeviceStateBeforeRestore()
         expect(state.flush).toHaveBeenCalledOnce()
         await refreshDeviceStateAfterRestore()
@@ -26,8 +26,21 @@ describe('restored device runtime state', () => {
         expect(state.settings).toHaveBeenCalledOnce()
         expect(state.updates).toHaveBeenCalledOnce()
         expect(state.hub).toHaveBeenCalledOnce()
-        expect(invoke).toHaveBeenCalledExactlyOnceWith('native_log_set_file_enabled', { enabled: false })
+        expect(invoke).toHaveBeenCalledWith('native_log_set_file_enabled', { enabled: false })
+        expect(invoke).toHaveBeenCalledWith('native_lua_memory', { limitMiB: 768 })
         expect(state.reload.mock.invocationCallOrder[0]).toBeLessThan(state.settings.mock.invocationCallOrder[0])
+    })
+    it('restores native logging even if applying the Lua limit fails', async () => {
+        const failure = new Error('synthetic Lua limit failure')
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            vi.mocked(invoke).mockRejectedValueOnce(failure)
+            await refreshDeviceStateAfterRestore()
+            expect(report).toHaveBeenCalledWith(expect.any(String), failure)
+            expect(invoke).toHaveBeenCalledWith('native_log_set_file_enabled', { enabled: false })
+        } finally {
+            report.mockRestore()
+        }
     })
     it('keeps a failed marker reload from applying stale runtime values', async () => {
         state.reload.mockRejectedValueOnce(new Error('synthetic device read failure'))

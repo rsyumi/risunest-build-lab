@@ -63,6 +63,9 @@ describe('ChatRenderIdentityRegistry', () => {
                 signatureFor(message('id', 'after'), { totalLength: 4 }),
             ),
         ).toBe(true)
+        const withLayout = signatureFor(message('id', 'before'), { layoutSource: '<b>{{char}}</b>' })
+        expect(sameSignature(before, withLayout)).toBe(false)
+        expect(canRefreshChatRenderInPlace(before, withLayout)).toBe(true)
         expect(
             canRefreshChatRenderInPlace(
                 before,
@@ -152,13 +155,15 @@ describe('ChatRenderIdentityRegistry', () => {
         const before = registry.register('conversation-a', messages).toArray()
         reads.fill(0)
 
-        messages.push(countedMessage(3))
+        const malformed = [null, 7, [], null] as unknown as Message[]
+        messages.push(countedMessage(3), ...malformed)
         const after = registry.registerAppend('conversation-a', messages, 3).toArray()
 
         expect(reads.slice(0, 3)).toEqual([0, 0, 0])
         expect(reads[3]).toBeGreaterThan(0)
         expect(after.slice(0, 3)).toEqual(before)
-        expect(new Set(after).size).toBe(4)
+        expect(new Set(after).size).toBe(messages.length)
+        expect(registry.register('conversation-a', messages).toArray()).toEqual(after)
     })
 
     it('does not read prior array indices when the caller declares an append', () => {

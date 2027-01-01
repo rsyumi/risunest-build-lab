@@ -110,3 +110,106 @@ fn stored_conversation_reads_keep_the_detail_shape_without_messages() {
     assert_eq!(stored, parsed);
     assert!(stored.contains(r#"{"zeta":1,"id":"conv-short","message":[]}"#), "{stored}");
 }
+
+#[test]
+fn generation_spans_follow_same_id_edits_and_keep_the_pinned_revision() {
+    let (_directory, mut store, _) = open_fixture();
+    let mut job = store.open_native_job_store().unwrap();
+    let query = window_query("conv-short");
+    let count = store.read_stored_conversation_window(&query, None).unwrap().unwrap().value.total_messages;
+    let mut replace = |start, delete_count, messages: Vec<Value>| {
+        let mut commit = empty_working_set_commit(job.revision().unwrap());
+        commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
+            character_id: "char-a".into(), conversation_id: "conv-short".into(), start, delete_count, messages,
+            conversation: None, patch: None, configured_index: None,
+        }]);
+        job.commit(&commit).unwrap();
+    };
+    replace(0, count, vec![
+        json!({"role":"user","data":"Plain","chatId":"a"}),
+        json!({"role":"char","data":"Older".repeat(1000),"chatId":"b","disabled":true}),
+        json!({"role":"user","data":"Reset","chatId":"c","disabled":"allBefore"}),
+        json!({"role":"char","data":"Recent","chatId":"d"}),
+    ]);
+    let load = |store: &PersistentStore, lease: &str, count| {
+        let (db, read) = store.read_view(lease).unwrap();
+        store.history_facts.load(db, &read.generation, "char-a", "conv-short", count).unwrap()
+    };
+    let original = store.pin_revision(None).unwrap().lease;
+    let span = load(&store, &original, 4).unwrap().span(0..4).unwrap();
+    assert_eq!((span.end, span.enabled, span.last_reset), (4, 1, Some(2)));
+    assert!(span.parse_identity && span.plain_body);
+    replace(1, 1, vec![json!({"role":"char","data":"{{setvar::seen::1}}","chatId":"b","disabled":true})]);
+    let changed = store.pin_revision(None).unwrap().lease;
+    // The old page is still cached when the shorter replacement first fits in a whole read.
+    let shorter = store.generation_read_rows("char-a", "conv-short", &changed, 0..4, false, 512);
+    let facts = load(&store, &changed, 4).unwrap();
+    let span = facts.span(0..4).unwrap();
+    assert_eq!((shorter.is_ok(), span.parse_identity, facts.id(1)), (true, false, Some("b")));
+    assert_eq!(shorter.unwrap()[1]["data"], "{{setvar::seen::1}}");
+    assert!(span.plain_body);
+    assert!(facts.span(2..4).unwrap().parse_identity);
+    assert!(load(&store, &original, 4).unwrap().span(0..4).unwrap().parse_identity);
+    replace(4, 0, vec![json!({"role":"user","data":"<Thoughts>New</Thoughts>","chatId":"e"})]);
+    let appended = store.pin_revision(None).unwrap().lease;
+    let span = load(&store, &appended, 5).unwrap().span(3..5).unwrap();
+    assert_eq!(span.enabled, 2);
+    assert!(span.parse_identity && !span.plain_body);
+    replace(5, 0, vec![
+        json!({"role":"char","chatId":"f"}),
+        json!({"role":"user","data":7,"chatId":"g"}),
+        json!({"role":"char","data":"One\u{0}two","chatId":"h"}),
+        json!({"role":"user","data":"Number","chatId":7}),
+        json!({"role":7,"data":"Role","chatId":"j"}),
+    ]);
+    // A send reads the unusual messages themselves and keeps what is known of the others.
+    let unusual = store.pin_revision(None).unwrap().lease;
+    let facts = load(&store, &unusual, 10).unwrap();
+    let known = (4..10).map(|index| {
+        let span = facts.span(index..index + 1).unwrap();
+        (span.enabled, span.parse_identity, span.plain_body, facts.id(index))
+    }).collect::<Vec<_>>();
+    assert_eq!(known, [(1, true, false, Some("e")), (1, false, false, Some("f")), (1, false, false, Some("g")), (1, true, true, Some("h")),
+        (1, true, false, None), (1, true, false, Some("j"))]);
+    assert!(facts.span(2..4).unwrap().plain_body);
+    store.connection.execute("DELETE FROM message_page_indexes WHERE character_id='char-a' AND conversation_id='conv-short'", []).unwrap();
+    let unindexed = store.pin_revision(None).unwrap().lease;
+    assert!(load(&store, &unindexed, 10).is_none());
+    assert_eq!(store.generation_read_rows("char-a", "conv-short", &unindexed, 0..10, false, 4096).unwrap()[4]["chatId"], "e");
+    for lease in [original, changed, appended, unusual, unindexed] { store.release_revision(&lease).unwrap(); }
+}
+
+#[test]
+fn an_unleased_window_is_one_revision_when_another_connection_commits_during_the_read() {
+    let (_directory, store, _) = open_fixture();
+    let query = window_query("conv-short");
+    let window = |store: &PersistentStore| {
+        let window = store.read_stored_conversation_window(&query, None).unwrap().unwrap();
+        (window.revision, window.value.total_messages)
+    };
+    let range = ConversationWindowQuery { start_index: Some(0), limit: Some(10), ..window_query("conv-short") };
+    let metadata = |store: &PersistentStore| {
+        let window = store.read_conversation_message_metadata_window(&range, None).unwrap().unwrap();
+        (window.revision, window.value.total_messages)
+    };
+    for read in [&window as &dyn Fn(&PersistentStore) -> (i64, i64), &metadata] {
+        let (revision, count) = read(&store);
+        let mut job = store.open_native_job_store().unwrap();
+        crate::persistent_store::AFTER_READ_TARGET.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let mut commit = empty_working_set_commit(revision);
+            commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
+                character_id: "char-a".to_owned(),
+                conversation_id: "conv-short".to_owned(),
+                start: count,
+                delete_count: 0,
+                messages: vec![json!({"role": "char", "data": "reply", "chatId": format!("reply-{count}")})],
+                conversation: None,
+                patch: None,
+                configured_index: None,
+            }]);
+            job.commit(&commit).unwrap();
+        })));
+        assert_eq!(read(&store), (revision, count));
+        assert_eq!(read(&store), (revision + 1, count + 1));
+    }
+}
