@@ -8,11 +8,9 @@ use crate::exec;
 use crate::indexing::{AsciiInput, ElementType, InputIndexer, Utf8Input};
 #[cfg(not(feature = "utf16"))]
 use crate::insn::StartPredicate;
-use crate::first::{ANY, bit};
 use crate::insn::{CompiledRegex, Insn, LoopFields};
 use crate::control::{ExecutionPolicy, Unbounded};
 use crate::matchers::CharProperties;
-use crate::memo::{Forgets, Known, Memo, Memory};
 use crate::position::PositionType;
 use crate::scm;
 use crate::scm::SingleCharMatcher;
@@ -64,26 +62,7 @@ enum BacktrackInsn<Input: InputIndexer> {
         // How many characters it may still take.
         left: usize,
     },
-
-    /// Nothing is restored. The attempt at this point of the memory has failed.
-    Memo { at: u32, row: u32, pos: Input::Position },
-    /// `GreedyLoop1Char` without an upper bound, which notes each place as failed and passes over the known ones.
-    /// `rows` are those of `min` and of the places behind it.
-    MemoGreedy { at: u32, rows: (u32, u32), min: Input::Position, max: Input::Position },
-    /// As `MemoGreedy` for `NonGreedyLoop1Char`. All from `from` to `pos` is noted at once at the end.
-    MemoLazy { at: u32, rows: (u32, u32), from: Input::Position, pos: Input::Position },
 }
-
-enum Backtrack {
-    Resume,
-    /// Nothing more to backtrack.
-    Exhausted,
-    /// The memory knows that the body of the lookaround matches.
-    Succeeds,
-}
-
-/// What comes of a loop over one character with a memory.
-enum Scan { Goes(IP), Fails, Succeeds }
 
 #[derive(Debug, Default)]
 struct State<Position: PositionType> {
@@ -92,8 +71,7 @@ struct State<Position: PositionType> {
 }
 
 #[derive(Debug)]
-pub(crate) struct MatchAttempter<'a, Input: InputIndexer, Policy = Unbounded, Mem = Forgets> {
-    memory: Mem,
+pub(crate) struct MatchAttempter<'a, Input: InputIndexer, Policy = Unbounded> {
     policy: Policy,
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
@@ -103,7 +81,6 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer, Policy = Unbounded, Me
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
         Self {
-            memory: Forgets,
             policy: Unbounded,
             re,
             bts: vec![BacktrackInsn::Exhausted],
@@ -116,9 +93,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
 }
 
-impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> MatchAttempter<'a, Input, Policy, Mem> {
+impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a, Input, Policy> {
     #[cfg(all(feature = "std", feature = "utf16"))]
-    fn try_new(re: &'a CompiledRegex, entry: Input::Position, mut policy: Policy, memory: Mem) -> Result<Self, Policy::Error> {
+    fn try_new(re: &'a CompiledRegex, entry: Input::Position, mut policy: Policy) -> Result<Self, Policy::Error> {
         let mut bts = Vec::new();
         Self::push_to(&mut policy, &mut bts, BacktrackInsn::Exhausted)?;
         let mut loops = Vec::new();
@@ -127,7 +104,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
         let mut groups = Vec::new();
         policy.reserve(&mut groups, re.groups as usize)?;
         for _ in 0..re.groups { policy.charge(1)?; groups.push(GroupData::new()); }
-        Ok(Self { re, bts, s: State { loops, groups }, policy, memory })
+        Ok(Self { re, bts, s: State { loops, groups }, policy })
     }
 
     #[inline(always)]
@@ -472,129 +449,15 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
         Ok(matched != negate)
     }
 
-    /// What the memory knows about the attempt at `pos`. A new one is noted as failed once backtracking comes back to it.
-    #[inline(always)]
-    fn arrive(&mut self, input: &Input, at: usize, pos: Input::Position) -> Result<Option<Known>, Policy::Error> {
-        let Some(memo) = self.memory.memo() else { return Ok(None) };
-        let row = memo.rows(at, pos, &self.s.loops).0;
-        memo.bind(at, &self.s.groups, input);
-        let known = memo.known(at, row, input.pos_to_offset(pos));
-        if known.is_none() { self.push_backtrack(BacktrackInsn::Memo { at: at as u32, row, pos })?; }
-        Ok(known)
-    }
-
-    /// Notes each place from `from` to `to` in the direction of the cursor: the first one in the row `here`, the others in
-    /// `later`.
-    #[allow(clippy::too_many_arguments)]
-    fn note<Dir: Direction>(policy: &mut Policy, memo: &mut Memo, input: &Input, at: u32, (here, later): (u32, u32), known: Known,
-        from: Input::Position, to: Input::Position) -> Result<(), Policy::Error> {
-        let (at, offset) = (at as usize, input.pos_to_offset(from));
-        memo.mark(at, here, known, offset, offset);
-        if input.unicode() {
-            // The loop does not stop inside a pair, so nothing is known about that place.
-            let mut pos = from;
-            while pos != to {
-                policy.charge(1)?;
-                let Some(next) = (if Dir::FORWARD { input.next_right_pos(pos) } else { input.next_left_pos(pos) }) else { break };
-                // The search began inside this pair.
-                if if Dir::FORWARD { next > to } else { next < to } { break; }
-                pos = next;
-                let offset = input.pos_to_offset(pos);
-                memo.mark(at, later, known, offset, offset);
-            }
-        } else if from != to {
-            let end = input.pos_to_offset(to);
-            policy.charge(end.abs_diff(offset) / 64)?;
-            if Dir::FORWARD { memo.mark(at, later, known, offset + 1, end); } else { memo.mark(at, later, known, end, offset - 1); }
-        }
-        Ok(())
-    }
-
-    /// Ends the search in the body of a lookaround with a match at `pos`. Every attempt that is still open has led to it.
-    fn matched_body<Dir: Direction>(&mut self, input: &Input, pos: Input::Position) -> Result<Option<Input::Position>, Policy::Error> {
-        if let Some(memo) = self.memory.memo() {
-            for entry in &self.bts {
-                self.policy.charge(1)?;
-                match *entry {
-                    BacktrackInsn::Memo { at, row, pos } => {
-                        let offset = input.pos_to_offset(pos);
-                        memo.mark(at as usize, row, Known::Succeeds, offset, offset);
-                    }
-                    BacktrackInsn::MemoGreedy { at, rows, min, max } => Self::note::<Dir>(&mut self.policy, memo, input, at, rows, Known::Succeeds, min, max)?,
-                    BacktrackInsn::MemoLazy { at, rows, from, pos } => Self::note::<Dir>(&mut self.policy, memo, input, at, rows, Known::Succeeds, from, pos)?,
-                    _ => {}
-                }
-            }
-        }
-        self.bts.truncate(1);
-        Ok(Some(pos))
-    }
-
-    /// `run_scm_loop` for a loop without an upper bound. Each place where it can end is an attempt of its own, so it goes no
-    /// further than to the first one that is known.
-    #[allow(clippy::too_many_arguments)]
-    fn run_scan<Dir: Direction>(&mut self, input: &Input, dir: Dir, pos: &mut Input::Position, min: usize, ip: IP, greedy: bool, at: usize,
-    ) -> Result<Scan, Policy::Error> {
-        let Some((min_pos, _)) = Self::with_scm_loop_impl(&mut self.policy, self.re, input, *pos, min, min, dir, ip + 1)? else { return Ok(Scan::Fails) };
-        let Some(memo) = self.memory.memo() else { return Ok(Scan::Fails) };
-        let rows = memo.rows(at, min_pos, &self.s.loops);
-        memo.bind(at, &self.s.groups, input);
-        match memo.known(at, rows.0, input.pos_to_offset(min_pos)) {
-            Some(Known::Fails) => return Ok(Scan::Fails),
-            Some(Known::Succeeds) => return Ok(Scan::Succeeds),
-            None => {}
-        }
-        let at32 = at as u32;
-        if !greedy {
-            self.push_backtrack(BacktrackInsn::MemoLazy { at: at32, rows, from: min_pos, pos: min_pos })?;
-            *pos = min_pos;
-            return Ok(Scan::Goes(ip + 2));
-        }
-        let (left_end, right_end) = (input.left_end(), input.right_end());
-        let mut max = min_pos;
-        while max != if Dir::FORWARD { right_end } else { left_end } {
-            let from = input.pos_to_offset(max);
-            let at_offset = |place: usize| if Dir::FORWARD { max + (place - from) } else { max - (from - place) };
-            // A stretch of the text, with the nearest known place in it.
-            let mut next = if Dir::FORWARD { from + 1 } else { from - 1 };
-            let mut stretch = memo.next_known(at, rows.1, next, !Dir::FORWARD);
-            while input.unicode() && let (place, Some(_)) = stretch {
-                // A place inside a pair is only known from a search that began there. This loop does not come to it.
-                if !input.inside_character(at_offset(place)) { break; }
-                self.policy.charge(1)?;
-                next = if Dir::FORWARD { place + 1 } else { place - 1 };
-                stretch = memo.next_known(at, rows.1, next, !Dir::FORWARD);
-            }
-            let (place, known) = stretch;
-            let most = place.abs_diff(from);
-            let Some((_, end)) = Self::with_scm_loop_impl(&mut self.policy, self.re, input, max, 0, most, dir, ip + 1)? else { return Ok(Scan::Fails) };
-            let taken = input.pos_to_offset(end).abs_diff(from);
-            if taken >= most && let Some(known) = known {
-                let place = at_offset(place);
-                if known == Known::Succeeds {
-                    Self::note::<Dir>(&mut self.policy, memo, input, at32, rows, known, min_pos, place)?;
-                    return Ok(Scan::Succeeds);
-                }
-                max = if Dir::FORWARD { input.next_left_pos(place).map_or(min_pos, |place| place.max(min_pos)) }
-                    else { input.next_right_pos(place).map_or(min_pos, |place| place.min(min_pos)) };
-                break;
-            }
-            max = end;
-            if taken < most { break; }
-        }
-        self.push_backtrack(BacktrackInsn::MemoGreedy { at: at32, rows, min: min_pos, max })?;
-        *pos = max;
-        Ok(Scan::Goes(ip + 2))
-    }
-
     /// Attempt to backtrack.
+    /// \return true if we backtracked, false if we exhaust the backtrack stack.
     fn try_backtrack<Dir: Direction>(
         &mut self,
         input: &Input,
         ip: &mut IP,
         pos: &mut Input::Position,
         _dir: Dir,
-    ) -> Result<Backtrack, Policy::Error> {
+    ) -> Result<bool, Policy::Error> {
         loop {
             self.policy.charge(1)?;
             // We always have a single Exhausted instruction backstopping our stack,
@@ -605,7 +468,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                 None => rs_unreachable!("BT stack should never be empty"),
             };
             match bt {
-                BacktrackInsn::Exhausted => return Ok(Backtrack::Exhausted),
+                BacktrackInsn::Exhausted => return Ok(false),
 
                 BacktrackInsn::SetPosition {
                     ip: saved_ip,
@@ -614,7 +477,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                     *ip = *saved_ip;
                     *pos = *saved_pos;
                     self.pop_backtrack();
-                    return Ok(Backtrack::Resume);
+                    return Ok(true);
                 }
                 BacktrackInsn::SetLoopData { id, data } => {
                     *self.s.loops.mat(*id as usize) = *data;
@@ -652,7 +515,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                         loop_fields,
                         loop_data,
                     )?;
-                    return Ok(Backtrack::Resume);
+                    return Ok(true);
                 }
 
                 BacktrackInsn::GreedyLoop1Char {
@@ -685,7 +548,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                         rs_unreachable!("Should always be able to advance since min != max")
                     }
                     *ip = *continuation;
-                    return Ok(Backtrack::Resume);
+                    return Ok(true);
                 }
 
                 BacktrackInsn::NonGreedyLoop1Char {
@@ -708,62 +571,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                     *last = next;
                     *left -= 1;
                     *ip = *continuation;
-                    return Ok(Backtrack::Resume);
-                }
-
-                _ if !Mem::KEEPS => rs_unreachable!("Only a memory pushes the others"),
-                &mut BacktrackInsn::Memo { at, row, pos } => {
-                    self.pop_backtrack();
-                    let Some(memo) = self.memory.memo() else { continue };
-                    memo.bind(at as usize, &self.s.groups, input);
-                    let offset = input.pos_to_offset(pos);
-                    memo.mark(at as usize, row, Known::Fails, offset, offset);
-                }
-                BacktrackInsn::MemoGreedy { at, rows, min, max } => {
-                    let Some(memo) = self.memory.memo() else { continue };
-                    let (at, row) = (*at as usize, |pos: Input::Position| if pos == *min { rows.0 } else { rows.1 });
-                    memo.bind(at, &self.s.groups, input);
-                    let mut failed = *max;
-                    memo.mark(at, row(failed), Known::Fails, input.pos_to_offset(failed), input.pos_to_offset(failed));
-                    let next = loop {
-                        if failed == *min { break None; }
-                        self.policy.charge(1)?;
-                        // As in `GreedyLoop1Char`.
-                        let Some(next) = (if Dir::FORWARD { input.next_left_pos(failed).map(|next| next.max(*min)) }
-                            else { input.next_right_pos(failed).map(|next| next.min(*min)) }) else { break None };
-                        if memo.known(at, row(next), input.pos_to_offset(next)) != Some(Known::Fails) { break Some(next); }
-                        failed = next;
-                    };
-                    let Some(next) = next else { self.bts.pop(); continue };
-                    *max = next;
-                    *pos = next;
-                    *ip = memo.ip(at) + 2;
-                    return Ok(Backtrack::Resume);
-                }
-                &mut BacktrackInsn::MemoLazy { at, rows, from, pos: last } => {
-                    let Some(memo) = self.memory.memo() else { continue };
-                    let body = memo.ip(at as usize) + 1;
-                    let next = Self::with_scm_loop_impl(&mut self.policy, self.re, input, last, 1, 1, Dir::new(), body)?.map(|(_, next)| next);
-                    memo.bind(at as usize, &self.s.groups, input);
-                    let known = next.and_then(|next| memo.known(at as usize, rows.1, input.pos_to_offset(next)));
-                    match (next, known) {
-                        (None, _) | (_, Some(Known::Fails)) => {
-                            Self::note::<Dir>(&mut self.policy, memo, input, at, rows, Known::Fails, from, last)?;
-                            self.bts.pop();
-                        }
-                        (Some(next), Some(Known::Succeeds)) => {
-                            Self::note::<Dir>(&mut self.policy, memo, input, at, rows, Known::Succeeds, from, next)?;
-                            self.bts.pop();
-                            *pos = next;
-                            return Ok(Backtrack::Succeeds);
-                        }
-                        (Some(next), None) => {
-                            *bt = BacktrackInsn::MemoLazy { at, rows, from, pos: next };
-                            *pos = next;
-                            *ip = body + 1;
-                            return Ok(Backtrack::Resume);
-                        }
-                    }
+                    return Ok(true);
                 }
             }
         }
@@ -790,13 +598,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
         'nextinsn: loop {
             self.policy.charge(1)?;
             'backtrack: loop {
-                if let Some(at) = self.memory.memo().and_then(|memo| memo.arrives(ip)) {
-                    match self.arrive(input, at, pos)? {
-                        None => {}
-                        Some(Known::Fails) => break 'backtrack,
-                        Some(Known::Succeeds) => return self.matched_body::<Dir>(input, pos),
-                    }
-                }
                 // Helper macro to either increment ip and go to the next insn, or backtrack.
                 macro_rules! next_or_bt {
                     ($e:expr) => {
@@ -984,8 +785,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
 
                     &Insn::EndCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        // An attempt is noted with what the groups held when it was made.
-                        if Mem::KEEPS { Self::save_group(&mut self.policy, &mut self.bts, cg_idx, *cg)?; }
                         if Dir::FORWARD {
                             debug_assert!(
                                 cg.start_matched(),
@@ -1070,18 +869,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                         }
                     }
 
-                    &Insn::Alt { secondary, starts: [left, right] } => {
-                        // The end of the text has no bit.
-                        let here = if left & right == ANY { ANY } else {
-                            (if Dir::FORWARD { input.peek_right(pos) } else { input.peek_left(pos) }).map_or(0, |c| bit(c.as_u32()))
-                        };
-                        let (first, second) = (left == ANY || left & here != 0, right == ANY || right & here != 0);
-                        if !first {
-                            if !second { break 'backtrack; }
-                            ip = secondary as IP;
-                            continue 'nextinsn;
-                        }
-                        if !second { next_or_bt!(true); }
+                    &Insn::Alt { secondary } => {
                         self.push_backtrack(BacktrackInsn::SetPosition {
                             ip: secondary as IP,
                             pos,
@@ -1127,13 +915,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                         max_iters,
                         greedy,
                     } => {
-                        if let Some(at) = self.memory.memo().and_then(|memo| memo.scans(ip)) {
-                            match self.run_scan(input, dir, &mut pos, min_iters, ip, greedy, at)? {
-                                Scan::Goes(next) => { ip = next; continue 'nextinsn; }
-                                Scan::Fails => break 'backtrack,
-                                Scan::Succeeds => return self.matched_body::<Dir>(input, pos),
-                            }
-                        }
                         if let Some(next_ip) = self
                             .run_scm_loop(input, dir, &mut pos, min_iters, max_iters, ip, greedy)?
                         {
@@ -1145,7 +926,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                     }
 
                     Insn::Goal => {
-                        if self.memory.memo().is_some_and(|memo| memo.notes_match(ip)) { return self.matched_body::<Dir>(input, pos); }
                         // Keep all but the initial give-up bts.
                         self.policy.charge(self.bts.len() - 1)?;
                         self.bts.truncate(1);
@@ -1160,14 +940,12 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
 
             // This after the backtrack loop.
             // A break 'backtrack will jump here.
-            match self.try_backtrack(input, &mut ip, &mut pos, dir)? {
-                Backtrack::Resume => continue 'nextinsn,
-                Backtrack::Exhausted => {
-                    // We have exhausted the backtracking stack.
-                    debug_assert!(self.bts.len() == 1, "Should have exhausted backtrack stack");
-                    return Ok(None);
-                }
-                Backtrack::Succeeds => return self.matched_body::<Dir>(input, pos),
+            if self.try_backtrack(input, &mut ip, &mut pos, dir)? {
+                continue 'nextinsn;
+            } else {
+                // We have exhausted the backtracking stack.
+                debug_assert!(self.bts.len() == 1, "Should have exhausted backtrack stack");
+                return Ok(None);
             }
         }
 
@@ -1412,16 +1190,6 @@ fn find_choice<Input: crate::indexing::ControlledInput>(choice: &crate::hints::C
 fn next_candidate<Input: crate::indexing::ControlledInput>(hints: &crate::hints::SearchHints, literals: &mut Literals<Input::Position>,
     input: &Input, mut pos: Input::Position, budget: &mut crate::MatchBudget<'_>) -> Result<Option<Input::Position>, crate::MatchAbort> {
     use crate::hints::LineStart;
-    // The others tell more where there are any.
-    if hints.starts != ANY && hints.first.is_none() && !hints.starts_with_literal && hints.line_start.is_none() {
-        let units = &input.raw_units()[input.pos_to_offset(pos)..];
-        // Half of a pair does not tell the character.
-        let starts = |unit: &u16| hints.starts & bit(u32::from(*unit)) != 0 || (input.unicode() && unit & 0xf800 == 0xd800);
-        let found = units.iter().position(starts);
-        budget.charge(found.unwrap_or(units.len()) / 8 + 1)?;
-        let Some(found) = found else { return Ok(None) };
-        pos = pos + found;
-    }
     if hints.literals.is_empty() && hints.first.is_none() && hints.line_start.is_none() { return Ok(Some(pos)); }
     let is_line_end = Input::CharProps::is_line_terminator;
     loop {
@@ -1449,26 +1217,23 @@ fn next_candidate<Input: crate::indexing::ControlledInput>(hints: &crate::hints:
 }
 
 #[cfg(all(feature = "std", feature = "utf16"))]
-/// With `anchored`, only a match that starts at `start` is tried. `memo` is the one of `re` for this text.
+/// With `anchored`, only a match that starts at `start` is tried.
 pub(crate) fn find_first_controlled<'r, Input: crate::indexing::ControlledInput>(
-    re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>, memo: Option<&mut Memo>,
+    re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
 ) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
-    budget.search(|budget| match memo {
-        Some(memo) if memo.units() == input.raw_units().len() => search_controlled(re, input, start, anchored, budget, memo),
-        _ => search_controlled(re, input, start, anchored, budget, Forgets),
-    })
+    budget.search(|budget| search_controlled(re, input, start, anchored, budget))
 }
 
 #[cfg(all(feature = "std", feature = "utf16"))]
 /// Where a match can start behind `pos`, from where an attempt has failed.
-fn next_start<Input: crate::indexing::ControlledInput, Mem: Memory>(
-    matcher: &mut MatchAttempter<'_, Input, crate::control::Checked<'_, '_>, Mem>, input: &Input, pos: Input::Position,
+fn next_start<Input: crate::indexing::ControlledInput>(
+    matcher: &mut MatchAttempter<'_, Input, crate::control::Checked<'_, '_>>, input: &Input, pos: Input::Position,
     leading: &crate::hints::LeadingLoop,
 ) -> Result<Option<Input::Position>, crate::MatchAbort> {
     let mut end = pos;
     let mut take = |insns: &[IP], max: usize| -> Result<bool, crate::MatchAbort> {
         for &ip in insns {
-            let taken = MatchAttempter::<'_, Input, crate::control::Checked<'_, '_>, Mem>::with_scm_loop_impl(&mut matcher.policy, matcher.re, input, end, 1, max, Forward::new(), ip)?;
+            let taken = MatchAttempter::with_scm_loop_impl(&mut matcher.policy, matcher.re, input, end, 1, max, Forward::new(), ip)?;
             if let Some((_, next)) = taken {
                 end = next;
                 return Ok(true);
@@ -1488,9 +1253,8 @@ fn next_start<Input: crate::indexing::ControlledInput, Mem: Memory>(
 }
 
 #[cfg(all(feature = "std", feature = "utf16"))]
-fn search_controlled<'r, Input: crate::indexing::ControlledInput, Mem: Memory>(
+fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
     re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
-    memory: Mem,
 ) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
     budget.check()?;
     let mut literals = Literals([None; crate::hints::MAX_LITERALS]);
@@ -1502,7 +1266,7 @@ fn search_controlled<'r, Input: crate::indexing::ControlledInput, Mem: Memory>(
         budget.check()?;
         return Ok(None);
     };
-    let mut matcher = MatchAttempter::try_new(re, input.left_end(), crate::control::Checked(budget), memory)?;
+    let mut matcher = MatchAttempter::try_new(re, input.left_end(), crate::control::Checked(budget))?;
     loop {
         matcher.policy.0.charge(1)?;
         if let Some(end) = matcher.try_at_pos(input, 0, pos, Forward::new())? {
@@ -1548,7 +1312,7 @@ mod controlled_assertion_tests {
         let re = crate::emit::emit(&ir);
         let input = Ucs2Input::new(&[97], false);
         let mut budget = MatchBudget::new(MatchLimits { work_units: 120, allocation_bytes: 1_000_000, lookaround_depth: 8 }, None, None);
-        let mut matcher = MatchAttempter::try_new(&re, input.left_end(), crate::control::Checked(&mut budget), Forgets).unwrap();
+        let mut matcher = MatchAttempter::try_new(&re, input.left_end(), crate::control::Checked(&mut budget)).unwrap();
         // The same checked reservation helper accounts for the outer stack before
         // entry, isolating restoration work from allocator-dependent growth copies.
         matcher.policy.0.reserve(&mut matcher.bts, 32).unwrap();
@@ -1568,7 +1332,7 @@ mod controlled_assertion_tests {
             let text = [97u16; 64];
             let input = Ucs2Input::new(&text, false);
             let mut budget = MatchBudget::new(MatchLimits { work_units: 16, allocation_bytes: 1_000_000, lookaround_depth: 8 }, None, None);
-            let mut matcher = MatchAttempter::try_new(&re, input.left_end(), crate::control::Checked(&mut budget), Forgets).unwrap();
+            let mut matcher = MatchAttempter::try_new(&re, input.left_end(), crate::control::Checked(&mut budget)).unwrap();
             let (ip, insn) = re.insns.iter().enumerate().find(|(_, insn)| matches!(insn, Insn::Lookahead { .. } | Insn::Lookbehind { .. })).unwrap();
             let outcome = match insn {
                 Insn::Lookahead { start_group, end_group, negate, .. } => matcher.run_lookaround::<Forward>(
