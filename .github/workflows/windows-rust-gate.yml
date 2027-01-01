@@ -137,6 +137,15 @@ jobs:
       - name: Lua crate
         if: ${{ !cancelled() }}
         run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'lua crate' --kind cargo -- cargo test --manifest-path crates/native-lua-experimental/Cargo.toml --locked
+      - name: Lua engine interface
+        if: ${{ !cancelled() && hashFiles('source/crates/lua-engine/Cargo.toml') != '' }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'lua engine interface' --kind cargo -- cargo test --manifest-path crates/lua-engine/Cargo.toml --locked
+      - name: Lua wire
+        if: ${{ !cancelled() && hashFiles('source/crates/lua-wire/Cargo.toml') != '' }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'lua wire' --kind cargo -- cargo test --manifest-path crates/lua-wire/Cargo.toml --locked
+      - name: Lua box
+        if: ${{ !cancelled() && hashFiles('source/crates/lua-box/Cargo.toml') != '' }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'lua box' --kind cargo -- cargo test --manifest-path crates/lua-box/Cargo.toml --locked
       - name: Containment protocol
         if: ${{ !cancelled() }}
         run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'containment protocol' --kind node -- node --test benchmarks/native-lua-containment/protocol.node-test.mjs
