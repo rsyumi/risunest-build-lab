@@ -476,13 +476,13 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
 
     /// What the memory knows about the attempt at `pos`. A new one is noted as failed once backtracking comes back to it.
     #[inline(always)]
-    fn arrive(&mut self, input: &Input, at: usize, pos: Input::Position) -> Result<Option<Known>, Policy::Error> {
+    fn arrive<Dir: Direction>(&mut self, input: &Input, at: usize, pos: Input::Position) -> Result<Option<Known>, Policy::Error> {
         let steps = self.policy.steps();
         let Some(memo) = self.memory.memo() else { return Ok(None) };
         let now = memo.now(steps);
         if !memo.looks(now, LOOK) { return Ok(None); }
         let row = memo.rows(at, pos, &self.s.loops).0;
-        memo.bind(at, &self.s.groups, input);
+        memo.bind::<Input, Dir>(at, &self.s.groups, input);
         let known = memo.known(at, row, input.pos_to_offset(pos));
         if known.is_some() { memo.saves(at); return Ok(known); }
         self.push_backtrack(BacktrackInsn::Memo { at: at as u32, row, since: now as u32, pos })?;
@@ -547,7 +547,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
         let Some(memo) = self.memory.memo() else { return Ok(Scan::Fails) };
         let since = memo.now(steps) as u32;
         let rows = memo.rows(at, min_pos, &self.s.loops);
-        memo.bind(at, &self.s.groups, input);
+        memo.bind::<Input, Dir>(at, &self.s.groups, input);
         if let Some(known) = memo.known(at, rows.0, input.pos_to_offset(min_pos)) {
             memo.saves(at);
             return Ok(if known == Known::Fails { Scan::Fails } else { Scan::Succeeds });
@@ -728,7 +728,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                     let now = memo.now(steps);
                     if memo.rests(now) { continue; }
                     memo.failed(at as usize, (now as u32).wrapping_sub(since));
-                    memo.bind(at as usize, &self.s.groups, input);
+                    memo.bind::<Input, Dir>(at as usize, &self.s.groups, input);
                     let offset = input.pos_to_offset(pos);
                     memo.mark(at as usize, row, Known::Fails, offset, offset);
                 }
@@ -740,7 +740,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                     let looks = memo.looks(now, LOOK);
                     let mut failed = *max;
                     if looks {
-                        memo.bind(at, &self.s.groups, input);
+                        memo.bind::<Input, Dir>(at, &self.s.groups, input);
                         memo.mark(at, row(failed), Known::Fails, input.pos_to_offset(failed), input.pos_to_offset(failed));
                     }
                     let next = loop {
@@ -770,7 +770,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
                     let now = memo.now(steps);
                     let looks = memo.looks(now, LOOK_ON);
                     let known = if looks {
-                        memo.bind(at as usize, &self.s.groups, input);
+                        memo.bind::<Input, Dir>(at as usize, &self.s.groups, input);
                         next.and_then(|next| memo.known(at as usize, rows.1, input.pos_to_offset(next)))
                     } else { None };
                     if known.is_some() { memo.saves(at as usize); }
@@ -822,7 +822,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
             self.policy.charge(1)?;
             'backtrack: loop {
                 if let Some(at) = self.memory.memo().and_then(|memo| memo.arrives(ip)) {
-                    match self.arrive(input, at, pos)? {
+                    match self.arrive::<Dir>(input, at, pos)? {
                         None => {}
                         Some(Known::Fails) => break 'backtrack,
                         Some(Known::Succeeds) => return self.matched_body::<Dir>(input, pos),
@@ -1015,8 +1015,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>, Mem: Memory> Match
 
                     &Insn::EndCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        // An attempt is noted with what the groups held when it was made.
-                        if Mem::KEEPS { Self::save_group(&mut self.policy, &mut self.bts, cg_idx, *cg)?; }
                         if Dir::FORWARD {
                             debug_assert!(
                                 cg.start_matched(),

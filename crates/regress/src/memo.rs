@@ -20,6 +20,7 @@
 //!
 //! Most of what a memory holds is never asked for in a pattern whose groups have another text at each place, so it keeps
 //! an account of what it costs and saves. A memory that does not pay for itself rests.
+use crate::cursor::Direction;
 use crate::indexing::{ElementType, InputIndexer};
 use crate::insn::{CompiledRegex, Insn};
 use crate::position::PositionType;
@@ -115,8 +116,8 @@ struct Point {
     /// Eight times the steps that an attempt takes to fail, by the last ones.
     worth: u64,
     around: Vec<Around>,
-    /// The groups that a backreference behind it reads.
-    refs: Vec<usize>,
+    /// The groups that a backreference behind it reads, and whether it lies inside the group.
+    refs: Vec<(usize, bool)>,
     /// Whether a match is noted too. Its row follows the one of the failures.
     succeeds: bool,
     /// The rows of `bits`.
@@ -132,7 +133,7 @@ impl Point {
     /// What it takes at most without bits.
     fn size(&self) -> usize {
         // A bound place, and a key of a longest text for each group.
-        let group = 8 + 16 + (2 + MAX_KEY_UNITS) * 8;
+        let group = 16 + 16 + (2 + MAX_KEY_UNITS) * 8;
         core::mem::size_of::<Self>() + self.around.len() * core::mem::size_of::<Around>() + self.refs.len() * group
     }
 }
@@ -258,7 +259,7 @@ impl Memo {
             }
         }
         let read = read_behind(insns, &groups);
-        let (mut bodies, mut loops): (Vec<Body>, Vec<OpenLoop>) = (vec![Body { begin: 0, end: insns.len(), succeeds: false }], Vec::new());
+        let (mut bodies, mut loops, mut open) = (vec![Body { begin: 0, end: insns.len(), succeeds: false }], Vec::<OpenLoop>::new(), Vec::new());
         let mut seen = vec![usize::MAX; insns.len()];
         for (ip, insn) in insns.iter().enumerate() {
             while bodies.last().is_some_and(|body| ip >= body.end) { bodies.pop(); }
@@ -268,10 +269,10 @@ impl Memo {
                 Insn::Goal => memo.goal[ip] = body.succeeds,
                 Insn::JustFail => {}
                 Insn::Loop1CharBody { max_iters: usize::MAX, .. } => {
-                    memo.scan[ip] = memo.point(ip, body, &loops, &groups, read[ip]);
-                    if arrive[ip] { memo.arrive[ip] = memo.point(ip, body, &loops, &groups, read[ip]); }
+                    memo.scan[ip] = memo.point(ip, body, &loops, &groups, &open, read[ip]);
+                    if arrive[ip] { memo.arrive[ip] = memo.point(ip, body, &loops, &groups, &open, read[ip]); }
                 }
-                _ if arrive[ip] => memo.arrive[ip] = memo.point(ip, body, &loops, &groups, read[ip]),
+                _ if arrive[ip] => memo.arrive[ip] = memo.point(ip, body, &loops, &groups, &open, read[ip]),
                 _ => {}
             }
             match insn {
@@ -284,6 +285,8 @@ impl Memo {
                 Insn::Lookahead { negate, start_group, end_group, continuation } | Insn::Lookbehind { negate, start_group, end_group, continuation } => {
                     bodies.push(Body { begin: ip + 1, end: *continuation as usize, succeeds: *negate || start_group == end_group });
                 }
+                Insn::BeginCaptureGroup(group) => open.push(u32::from(*group)),
+                Insn::EndCaptureGroup(_) => { open.pop(); }
                 _ => {}
             }
         }
@@ -293,8 +296,8 @@ impl Memo {
     }
 
     /// Adds a point, and returns `NONE` where it would take too many pages.
-    fn point(&mut self, ip: usize, body: Body, loops: &[OpenLoop], groups: &[u32], read: u64) -> u32 {
-        let refs: Vec<usize> = groups.iter().enumerate().filter(|(at, _)| read >> at & 1 != 0).map(|(_, group)| *group as usize).collect();
+    fn point(&mut self, ip: usize, body: Body, loops: &[OpenLoop], groups: &[u32], open: &[u32], read: u64) -> u32 {
+        let refs: Vec<_> = groups.iter().enumerate().filter(|(at, _)| read >> at & 1 != 0).map(|(_, group)| (*group as usize, open.contains(group))).collect();
         let succeeds = body.succeeds && refs.is_empty();
         let mut rows = 1 + usize::from(succeeds);
         let mut around = Vec::new();
@@ -417,23 +420,26 @@ impl Memo {
 
     /// Turns the bits of the point to the text that its groups hold now.
     #[inline(always)]
-    pub(crate) fn bind<Input: InputIndexer>(&mut self, at: usize, groups: &[GroupData<Input::Position>], input: &Input) {
-        if !self.points[at].refs.is_empty() { self.bind_groups(at, groups, input); }
+    pub(crate) fn bind<Input: InputIndexer, Dir: Direction>(&mut self, at: usize, groups: &[GroupData<Input::Position>], input: &Input) {
+        if !self.points[at].refs.is_empty() { self.bind_groups::<Input, Dir>(at, groups, input); }
     }
 
     #[inline(never)]
-    fn bind_groups<Input: InputIndexer>(&mut self, at: usize, groups: &[GroupData<Input::Position>], input: &Input) {
+    fn bind_groups<Input: InputIndexer, Dir: Direction>(&mut self, at: usize, groups: &[GroupData<Input::Position>], input: &Input) {
         let point = &mut self.points[at];
         let edge = |pos: Option<Input::Position>| pos.map_or(usize::MAX, |pos| input.pos_to_offset(pos));
-        let now = |group: &usize| (edge(groups[*group].start), edge(groups[*group].end));
+        // Inside a group only the edge where it was entered counts. The other one can be left from an earlier way.
+        let now = |&(group, open): &(usize, bool)| {
+            let GroupData { start, end } = groups[group];
+            (edge(start.filter(|_| !open || Dir::FORWARD)), edge(end.filter(|_| !open || !Dir::FORWARD)))
+        };
         if point.bound.len() == point.refs.len() && point.refs.iter().zip(&point.bound).all(|(group, bound)| now(group) == *bound) { return; }
         self.cost += TEXT;
         point.bound.clear();
         point.bound.extend(point.refs.iter().map(now));
         let mut key = Vec::new();
-        for (group, &(start, end)) in point.refs.iter().zip(&point.bound) {
-            // Inside the group its beginning is set and decides what it will hold.
-            let Some(range) = groups[*group].as_range() else { key.extend([0, start as u64, end as u64]); continue };
+        for (&(group, open), &(start, end)) in point.refs.iter().zip(&point.bound) {
+            let Some(range) = groups[group].as_range().filter(|_| !open) else { key.extend([0, start as u64, end as u64]); continue };
             if end - start > MAX_KEY_UNITS { key.extend([1, start as u64, end as u64]); continue; }
             key.extend([2, (end - start) as u64]);
             let mut pos = range.start;

@@ -8757,8 +8757,8 @@
     {
       "path": "crates/regress/src/classicalbacktrack.rs",
       "mode": "100644",
-      "bytes": 73350,
-      "sha256": "ed11c5cfe1fe55a375283b01aeabc5d2ed4a3155c94c2fe0f266ca49e7319448"
+      "bytes": 73245,
+      "sha256": "1c555fa53d516d1e229bd8678877cbbd1e043fb3a6ea41be3a9b120f3768207d"
     },
     {
       "path": "crates/regress/src/codepointset.rs",
@@ -8841,8 +8841,8 @@
     {
       "path": "crates/regress/src/memo.rs",
       "mode": "100644",
-      "bytes": 40706,
-      "sha256": "5f4ce25e28fc135f222e219d2ae3062d5e80b03dc4c3a33e9a3a00b7b6947629"
+      "bytes": 41226,
+      "sha256": "2a433b81384d64ead4961119e58f415ca795a2507aa6ead30897ed19106993ae"
     },
     {
       "path": "crates/regress/src/optimizer.rs",
