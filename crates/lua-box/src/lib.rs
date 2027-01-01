@@ -21,6 +21,9 @@ const MARGIN: Duration = Duration::from_secs(1);
 const SETUP: Duration = Duration::from_secs(60);
 /// The memory for a look at the syntax, as much as the app gives a script.
 const CHECK: usize = 256 << 20;
+/// An engine rests after it took more memory than this, and than it held before. The second keeps the work for it in
+/// proportion, as the collector of Lua does.
+const REST: usize = 8 << 20;
 
 struct Boxed;
 
@@ -128,7 +131,11 @@ fn cut(error: Error) -> Error {
 }
 
 /// An open engine. The guest is gone as soon as it cannot run again, and its memory with it.
-struct Opened { guest: Option<Guest> }
+struct Opened {
+    guest: Option<Guest>,
+    /// The bytes it held when it was open, and then after each rest.
+    held: usize,
+}
 
 impl Opened {
     fn new(setup: Setup<'_>) -> Result<Self, Error> {
@@ -138,7 +145,23 @@ impl Opened {
         let Setup { limits, memory, functions, services, .. } = setup;
         let guest = start(Host::new(functions.into_iter().map(|(_, function)| function).collect(), services, limits.values, memory))?;
         ask(&guest, SETUP, &Cancellation::default(), operation::OPEN, |out| out.raw(&message), |_| Ok(())).map_err(stuck)?;
-        Ok(Self { guest: Some(guest) })
+        Ok(Self { held: guest.host().held(), guest: Some(guest) })
+    }
+}
+
+impl Opened {
+    /// Gives back what the last run has left free, if that may be much. What goes wrong here ends the engine, and does not
+    /// change what came of the run.
+    fn rested(&mut self, guest: Guest) -> Option<Guest> {
+        let host = guest.host();
+        if host.held() > self.held + REST.max(self.held) {
+            ask(&guest, SETUP, &Cancellation::default(), operation::COLLECT, |_| (), |_| Ok(())).ok()?;
+            host.resting.set(true);
+            host.send(operation::REST, |_| ())?;
+            host.resting.set(false);
+            self.held = host.held();
+        }
+        Some(guest)
     }
 }
 
@@ -155,7 +178,7 @@ impl Runtime for Opened {
             Err(Stopped::Label(label)) => Ok(Outcome::Stopped(label)),
             Err(Stopped::Error(error)) => Err(error),
         };
-        if outcome.as_ref().is_ok_and(Outcome::reusable) { self.guest = Some(guest); }
+        if outcome.as_ref().is_ok_and(Outcome::reusable) { self.guest = self.rested(guest); }
         outcome
     }
 }

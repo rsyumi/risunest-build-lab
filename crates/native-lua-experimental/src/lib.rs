@@ -411,7 +411,11 @@ impl Runtime {
         };
         if let Some(request) = &active.waiting { return Step::Awaiting(request.clone()); }
         let arguments = std::mem::take(&mut active.arguments);
-        let result = active.thread.resume_first(arguments);
+        let mut result = active.thread.resume_first(arguments);
+        if let (Ok(_), ResultMode::Ignore, ThreadStatus::Finished, Some(profile)) =
+            (&result, &active.result_mode, active.thread.status(), &self.profile) {
+            result = profile.end_source.call(());
+        }
         if let Some(reason) = self.terminal() { return self.retire(reason); }
         match result {
             Err(error) => {
@@ -588,6 +592,23 @@ impl Runtime {
     pub fn panicked(&self) -> bool { self.panicked.get() }
 
     pub fn used_memory(&self) -> usize { self.lua.used_memory() }
+
+    fn collect_within(&mut self, duration: Duration) -> mlua::Result<()> {
+        if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
+        let deadline = Instant::now().checked_add(duration).ok_or_else(|| mlua::Error::runtime("invalid deadline"))?;
+        let cancellation = Cancellation::default();
+        self.lua.arm_terminal_budget(deadline, cancellation.flag().clone())?;
+        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None, unwatched: 0 });
+        // What an object with a finalizer holds is free only after the second time.
+        let collected = self.lua.gc_collect().and_then(|()| self.lua.gc_collect());
+        if let Some(reason) = self.terminal() {
+            self.retire(reason);
+            return Err(mlua::Error::runtime("the collection did not come to an end"));
+        }
+        self.lua.disarm_terminal_budget();
+        *self.budget.borrow_mut() = None;
+        collected
+    }
 
     pub fn terminal_reason(&self) -> Option<Terminal> { if self.retired { self.terminal() } else { None } }
 

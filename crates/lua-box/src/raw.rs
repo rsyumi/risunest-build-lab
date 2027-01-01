@@ -13,6 +13,7 @@ mod ffi {
         pub fn lua_box_alloc(own: *mut LuaBox, count: u32, start: *mut u32) -> u32;
         pub fn lua_box_call(own: *mut LuaBox, operation: u32, count: u32, answer: *mut u64) -> u32;
         pub fn lua_box_memory(own: *mut LuaBox, bytes: *mut usize) -> *mut u8;
+        pub fn lua_box_part(own: *mut LuaBox, start: usize, count: usize) -> usize;
         pub fn lua_box_reason(trap: u32) -> *const c_char;
         pub fn lua_box_stop(own: *mut LuaBox);
         pub fn lua_box_close(own: *mut LuaBox);
@@ -129,6 +130,14 @@ impl Entered {
     /// The memory of the guest to read.
     pub(super) fn read<T>(self, host: &Host, see: impl FnOnce(&[u8]) -> T) -> T { self.view(host, |memory| see(memory)) }
 
+    /// Gives the whole pages of a part of the memory back to the system. Gives their bytes, or `None` when the part is not
+    /// all there.
+    pub(super) fn discard(self, host: &Host, start: u32, count: u32) -> Option<usize> {
+        self.write(host, start, count, |_| ())?;
+        // The part is there, and nobody has a view of it.
+        match unsafe { ffi::lua_box_part(self.0.as_ptr(), start as usize, count as usize) } { usize::MAX => None, bytes => Some(bytes) }
+    }
+
     /// A part of the memory to write, or `None` when it is not all there.
     pub(super) fn write<T>(self, host: &Host, start: u32, count: u32, see: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
         self.view(host, |memory| {
@@ -149,6 +158,12 @@ unsafe extern "C" fn lua_box_host_serve(own: *const c_void, id: u32, start: u32,
 }
 #[no_mangle]
 unsafe extern "C" fn lua_box_host_take(own: *const c_void, out: u32, count: u32) -> u32 { u32::from(host(own).take(out, count)) }
+#[no_mangle]
+unsafe extern "C" fn lua_box_host_aside(own: *const c_void, start: u32, count: u32, back: u32, done: *mut u32) -> u32 {
+    let Some(answer) = host(own).aside(start, count, back != 0) else { return 0 };
+    *done = u32::from(answer);
+    1
+}
 #[no_mangle]
 unsafe extern "C" fn lua_box_host_clock(own: *const c_void, id: u32, nanoseconds: *mut u64) -> u32 {
     let Some(now) = host(own).clock(id) else { return 0 };

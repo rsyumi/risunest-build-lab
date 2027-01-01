@@ -15,6 +15,10 @@ pub mod operation {
     pub const ROWS: u32 = 3;
     /// The whole text of a history reader, in the same way.
     pub const TEXT: u32 = 4;
+    /// Frees what no script can reach any more.
+    pub const COLLECT: u32 = 5;
+    /// Puts the free areas aside. The app lets the guest have no more memory meanwhile.
+    pub const REST: u32 = 6;
 }
 
 /// What the engine asks of the app. A smaller number is that of a function, in the order of the opening.

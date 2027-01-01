@@ -97,6 +97,46 @@ pub fn an_interaction_can_throw_or_refuse_after_it_read_its_arguments(engine: &d
     "#), Outcome::Handler(text("userdata:no prompt,offline,답,nil")));
 }
 
+// The app forgets what a run asked when that run is over.
+pub fn a_source_ends_with_the_answers_to_the_calls_it_left_open(engine: &dyn Engine) {
+    let run = |source: &str| {
+        let open = Rc::new(RefCell::new(Vec::new()));
+        let (asked, waiting) = (open.clone(), open.clone());
+        let sequence = Cell::new(0);
+        let picture = Function::interaction(true, 1, false, |_| true, move |arguments, _| {
+            let GateArgument::String(name) = &arguments[0] else { return Interaction::Refused };
+            sequence.set(sequence.get() + 1);
+            asked.borrow_mut().push((sequence.get(), units(&String::from_utf8_lossy(name))));
+            Interaction::Pending(sequence.get())
+        });
+        // The last call is answered first.
+        let services = Services { wait: Box::new(move |wait| match wait {
+            Wait::Timer(_) => InteractionReply::Timer,
+            Wait::Interaction(_) => waiting.borrow_mut().pop().map_or(InteractionReply::Cancelled, |(id, name)| InteractionReply::Text(id, name)),
+        }), ..Services::default() };
+        let functions = vec![("picture", picture), ("sleep", Function::timer(|_| TimerCall::Start(Duration::ZERO)))];
+        let mut script = Script::with(engine, functions, With { services, ..With::default() });
+        script.load(source);
+        let left = open.take().len();
+        (left, script.call("run", &["key"]))
+    };
+    assert_eq!(run("
+        trace = ''
+        local function note(found) trace = trace .. found .. ' ' end
+        for _, name in ipairs({ 'a', 'b' }) do picture(name):next(note) end
+        picture('first'):next(function() return picture('later') end):next(note)
+        Promise.resolve():next(function() return picture('job') end):next(note)
+        function run(id) sleep(id):await() return trace end
+    "), (0, Outcome::Handler(text("job later b a "))));
+    // One call is open when the source ends, and the app drops it with the run.
+    assert_eq!(run("
+        count = 0
+        local function again() picture('next'):next(function() count = count + 1 again() end) end
+        again()
+        function run(id) sleep(id):await() return count end
+    "), (1, Outcome::Handler(Scalar::Number(256.0))));
+}
+
 pub fn a_cancelled_wait_ends_the_script(engine: &dyn Engine) {
     let pending = || Function::interaction(false, 1, false, |_| true, |_, _| Interaction::Pending(1));
     let cancelled = || Function::interaction(false, 1, false, |_| true, |_, _| Interaction::Cancelled);

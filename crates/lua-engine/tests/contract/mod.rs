@@ -16,7 +16,8 @@ macro_rules! contract_tests {
             shared_memory_is_bounded_and_comes_back, what_packs_a_script_follows_the_setup, modules_and_the_clock_come_from_the_app);
         contract_tests!($engine, functions: a_protected_decline_ends_the_script_at_once, a_raised_message_can_be_caught,
             replies_share_the_timer_queue_and_settle_by_number, an_interaction_can_throw_or_refuse_after_it_read_its_arguments,
-            a_cancelled_wait_ends_the_script, an_error_arrives_through_all_that_stands_between, lists_obey_one_byte_budget_after_the_key_check, an_async_text_stops_the_clock);
+            a_source_ends_with_the_answers_to_the_calls_it_left_open, a_cancelled_wait_ends_the_script,
+            an_error_arrives_through_all_that_stands_between, lists_obey_one_byte_budget_after_the_key_check, an_async_text_stops_the_clock);
         contract_tests!($engine, values: scalars_cross_as_js_numbers_and_texts, a_text_cut_inside_a_character_reads_as_the_page_reads_it,
             numbers_of_a_reader_follow_js, a_reader_looks_at_all_its_arguments, large_arguments_end_the_script,
             tables_keep_their_shape_and_are_copies, prototypes_are_read_and_not_copied, null_is_the_page_s_null,

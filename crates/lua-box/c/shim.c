@@ -24,6 +24,7 @@
 /* The host side. None of these unwinds, and all numbers that come from the guest are checked there. */
 uint64_t lua_box_host_serve(void* host, uint32_t id, uint32_t start, uint32_t count, uint32_t out, uint32_t room);
 uint32_t lua_box_host_take(void* host, uint32_t out, uint32_t count);
+uint32_t lua_box_host_aside(void* host, uint32_t start, uint32_t count, uint32_t back, uint32_t* done);
 uint32_t lua_box_host_clock(void* host, uint32_t id, uint64_t* nanoseconds);
 uint32_t lua_box_host_admit(void* host, size_t bytes);
 void lua_box_host_refund(void* host, size_t bytes, uint32_t unused);
@@ -51,6 +52,12 @@ u32 w2c_env_box_host(struct w2c_env* env, u32 id, u32 start, u32 count, u32 out,
 
 void w2c_env_box_take(struct w2c_env* env, u32 out, u32 count) {
   if (!lua_box_host_take(env->own->host, out, count)) END;
+}
+
+u32 w2c_env_box_aside(struct w2c_env* env, u32 start, u32 count, u32 back) {
+  uint32_t done;
+  if (!lua_box_host_aside(env->own->host, start, count, back, &done)) END;
+  return done;
 }
 
 u32 w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1* wasi, u32 id, u64 precision, u32 out) {
@@ -188,6 +195,8 @@ uint8_t* lua_box_memory(lua_box* own, size_t* bytes) {
   *bytes = (size_t)own->guest.w2c_memory.size;
   return own->guest.w2c_memory.data;
 }
+
+size_t lua_box_part(lua_box* own, size_t start, size_t count) { return lua_box_discard(&own->guest.w2c_memory, start, count); }
 
 /* A full stack needs a number of its own. */
 typedef char lua_box_distinct[WASM_RT_TRAP_EXHAUSTION != WASM_RT_TRAP_OOB ? 1 : -1];

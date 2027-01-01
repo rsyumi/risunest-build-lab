@@ -9,12 +9,20 @@ pub static NATIVE: &dyn Engine = &Native;
 
 struct Native;
 
+#[cfg(test)]
+thread_local! {
+    /// Makes the next run of this thread panic in the Rust around the VM.
+    pub(super) static BREAKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Engine for Native {
     fn about(&self) -> About {
         About { name: "native", language: Language::Lua54, isolated: false, bytecode: false, memory: MemoryCount::Heap }
     }
 
-    fn open(&self, setup: Setup<'_>) -> Result<Box<dyn contract::Runtime>, Error> { boxed(setup, false) }
+    fn open(&self, setup: Setup<'_>) -> Result<Box<dyn contract::Runtime>, Error> {
+        contained(|| Runtime::open(setup, false)).map(|runtime| Box::new(runtime) as _)
+    }
 
     fn check_syntax(&self, chunk: &[u8]) -> Result<Option<Vec<u8>>, Error> { contained(|| compile_message(chunk)) }
 }
@@ -22,13 +30,9 @@ impl Engine for Native {
 /// Opens the engine as [`NATIVE`] does, and keeps to [`Setup::packed`]. The caller must run in walls of its own: a packed
 /// script that is made to can do in this process whatever the process can.
 #[cfg(any(test, feature = "packed"))]
-pub fn open_packed(setup: Setup<'_>) -> Result<Box<dyn contract::Runtime>, Error> {
+pub fn open_packed(setup: Setup<'_>) -> Result<Runtime, Error> {
     let packed = setup.packed;
-    boxed(setup, packed)
-}
-
-fn boxed(setup: Setup<'_>, packed: bool) -> Result<Box<dyn contract::Runtime>, Error> {
-    contained(|| Runtime::open(setup, packed)).map(|runtime| Box::new(runtime) as Box<dyn contract::Runtime>)
+    contained(|| Runtime::open(setup, packed))
 }
 
 /// A panic of the Rust around the engine ends only what it was doing.
@@ -81,7 +85,10 @@ impl contract::Runtime for Runtime {
                 Call::Handler { name, arguments } => self.start_handler(name, arguments, duration, cancellation)?,
             }
             loop {
-                match self.step() {
+                let step = self.step();
+                #[cfg(test)]
+                if BREAKS.replace(false) { panic!("injected panic beside the VM"); }
+                match step {
                     Step::Suspended => continue,
                     step => return Ok(step),
                 }
@@ -111,6 +118,16 @@ impl contract::Runtime for Runtime {
 }
 
 impl Runtime {
+    /// Frees what no script can reach any more, between two runs. A script can have code that runs then, so this has a limit
+    /// of time as a run has.
+    pub fn collect(&mut self, duration: Duration) -> Result<(), Error> {
+        let collected = catch_unwind(AssertUnwindSafe(|| self.collect_within(duration)));
+        match collected {
+            Ok(result) if !self.panicked() => result.map_err(|error| refusal(&error)),
+            _ => Err(self.break_down()),
+        }
+    }
+
     fn break_down(&mut self) -> Error {
         self.lua.retire_terminal(TerminalReason::Cancelled);
         self.active = None;

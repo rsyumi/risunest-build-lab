@@ -1,6 +1,6 @@
 //! The calls of the app, and the limits that end them.
 use super::*;
-use risunest_lua_engine::{DateRead, Error, Gated, InteractionReply, ScalarReturn, Terminal, TimerCall, MEMORY_LABEL};
+use risunest_lua_engine::{DateRead, Error, Gated, Interaction, InteractionReply, ScalarReturn, Terminal, TimerCall, Wait, MEMORY_LABEL};
 use std::{sync::{atomic::{AtomicUsize, Ordering}, mpsc}, time::Instant};
 
 pub fn globals_stay_and_an_error_leaves_the_runtime_open(engine: &dyn Engine) {
@@ -89,13 +89,20 @@ pub fn a_script_is_stopped_wherever_it_stays(engine: &'static dyn Engine) {
 }
 
 pub fn a_wait_of_the_app_takes_no_time_from_the_script(engine: &dyn Engine) {
-    let wait = Duration::from_millis(1200);
-    let services = Services { wait: Box::new(move |_| { std::thread::sleep(wait); InteractionReply::Timer }), ..Services::default() };
+    let wait = Duration::from_millis(2200);
+    let services = Services { wait: Box::new(move |wanted| {
+        std::thread::sleep(wait);
+        if matches!(wanted, Wait::Timer(_)) { InteractionReply::Timer } else { InteractionReply::Boolean(1, true) }
+    }), ..Services::default() };
     let sleep = Function::timer(|_| TimerCall::Start(Duration::ZERO));
-    let mut script = Script::with(engine, vec![("sleep", sleep)], With { services, ..With::default() });
-    script.load("function run() return sleep():await() end");
-    let outcome = script.0.run(Call::Handler { name: &units("run"), arguments: &[] }, Duration::from_secs(1), &Cancellation::default());
-    assert_eq!(outcome, Ok(done()));
+    let confirm = Function::interaction(false, 1, false, |_| true, |_, _| Interaction::Pending(1));
+    let mut script = Script::with(engine, vec![("sleep", sleep), ("confirm", confirm)], With { services, ..With::default() });
+    let name = units("run");
+    let mut run = |call| script.0.run(call, Duration::from_secs(1), &Cancellation::default());
+    // A source waits for the answers that it left open, and its time holds for what it does with them.
+    assert_eq!(run(Call::Source("confirm():next(function(yes) confirmed = yes end) function run() return confirmed and sleep():await() end")), Ok(Outcome::Loaded));
+    assert_eq!(run(Call::Handler { name: &name, arguments: &[] }), Ok(done()));
+    assert_eq!(run(Call::Source("confirm():next(function() while true do end end)")), Ok(Outcome::Terminal(Terminal::Deadline)));
 }
 
 pub fn a_source_is_refused_before_it_runs(engine: &dyn Engine) {

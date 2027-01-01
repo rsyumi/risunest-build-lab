@@ -16,6 +16,11 @@ fn setup(functions: Vec<(&'static str, Function)>) -> Setup<'static> {
     Setup { limits: LIMITS, memory: None, modules: &[], functions, packed: false, services: Services::default() }
 }
 fn boxed(functions: Vec<(&'static str, Function)>) -> Opened { Opened::new(setup(functions)).unwrap() }
+fn boxed_with(source: &str) -> Opened {
+    let mut engine = boxed(Vec::new());
+    assert_eq!(run(&mut engine, source), Ok(Outcome::Loaded));
+    engine
+}
 fn run(engine: &mut Opened, source: &str) -> Result<Outcome, Error> { engine.run(Call::Source(source), LONG, &Cancellation::default()) }
 fn units(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
 
@@ -266,6 +271,95 @@ fn memory_moves_while_a_script_runs() {
         assert_eq!(run(&mut engine, source), Ok(Outcome::Loaded), "{source}");
         assert_eq!(*seen.borrow(), [Scalar::Number(210.0)], "{source}");
     }
+}
+
+/// Keeps a part of a large text, and garbage of several sizes that only a collection finds.
+const LARGE: &str = "function large(count)
+    local parts = {}
+    for i = 1, tonumber(count) do parts[i] = ('a row of the chat. '):rep(50) .. i end
+    local text = table.concat(parts, ',')
+    kept = { first = parts[1], last = parts[#parts], sum = 0 }
+    for part in text:gmatch('(%d+),') do kept.sum = kept.sum + part end
+    return #text .. ' ' .. kept.sum
+end
+function look() return kept.first:sub(-3) .. ' ' .. kept.last:sub(-5) .. ' ' .. kept.sum end";
+
+fn called(engine: &mut Opened, name: &str, arguments: &[&str]) -> Result<Outcome, Error> {
+    let arguments: Vec<_> = arguments.iter().map(|text| units(text)).collect();
+    engine.run(Call::Handler { name: &units(name), arguments: &arguments.iter().map(|units| &units[..]).collect::<Vec<_>>() }, LONG, &Cancellation::default())
+}
+fn said(text: &str) -> Result<Outcome, Error> { Ok(Outcome::Handler(Scalar::String(text.into()))) }
+
+#[test]
+fn an_idle_engine_gives_back_what_it_does_not_use() {
+    let account = Account::new(usize::MAX);
+    let mut engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(Vec::new()) }).unwrap();
+    assert_eq!(run(&mut engine, LARGE), Ok(Outcome::Loaded));
+    let fresh = account.used();
+    let mut idle = Vec::new();
+    for count in ["20000", "15000", "20000"] {
+        account.most.store(0, SeqCst);
+        let first = called(&mut engine, "large", &[count]);
+        assert_eq!(first, called(&mut boxed_with(LARGE), "large", &[count]));
+        assert!(account.most.load(SeqCst) > fresh + 32 * MIB, "a run that needs much");
+        idle.push(account.used());
+        // A small run finds its space without what is away.
+        assert_eq!(called(&mut engine, "look", &[]), said(&format!(". 1 {} {}", &format!(" {count}")[1..], (1..count.parse::<u64>().unwrap()).sum::<u64>())));
+        assert_eq!(account.used(), *idle.last().unwrap());
+    }
+    assert!(idle.iter().all(|used| *used < fresh + 2 * MIB), "{fresh} bytes, and then {idle:?}");
+
+    // The app has no memory for the areas any more: an error of the script, and the engine stays.
+    account.limit.store(account.used() + 8 * MIB, SeqCst);
+    assert_eq!(called(&mut engine, "large", &["20000"]), Ok(Outcome::Stopped(MEMORY_LABEL.into())));
+    drop(engine);
+    assert_eq!(account.used(), 0);
+}
+
+#[test]
+fn the_end_of_the_objects_of_a_script_does_not_change_its_run() {
+    for (end, after) in [("error('no')", Ok(Outcome::Loaded)), ("ended = true", Ok(Outcome::Loaded)), ("while true do end", Err(Error::Fault("it has ended".into())))] {
+        let account = Account::new(usize::MAX);
+        let mut engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(Vec::new()) }).unwrap();
+        assert_eq!(run(&mut engine, LARGE), Ok(Outcome::Loaded));
+        let outcome = run(&mut engine, &format!("local object = setmetatable({{}}, {{__gc = function() {end} end}}) large('9000') assert(object)"));
+        assert_eq!(outcome, Ok(Outcome::Loaded), "{end}");
+        assert_eq!(run(&mut engine, "assert(kept)"), after, "{end}");
+        drop(engine);
+        assert_eq!(account.used(), 0);
+    }
+}
+
+#[test]
+fn only_an_area_of_its_own_can_be_put_aside() {
+    let account = Account::new(usize::MAX);
+    let engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(Vec::new()) }).unwrap();
+    let guest = engine.guest.as_ref().unwrap();
+    let (host, whole) = (guest.host(), account.used());
+    let bytes = whole as u32;
+    let area = guest.entered().alloc(host, 1 << 20).unwrap();
+    assert!(guest.entered().write(host, area, 1 << 20, |space| space.fill(0xa5)).is_some());
+    let before = account.used();
+    assert_eq!(host.aside(area, 1 << 20, false), Some(true));
+    let away = before - account.used();
+    assert!(away <= 1 << 20 && away >= (1 << 20) - (32 << 10), "{away} bytes");
+    assert_eq!(host.held(), account.used());
+    // Windows may leave them as they were.
+    #[cfg(unix)]
+    assert!(guest.entered().write(host, area + (16 << 10), (1 << 20) - (32 << 10), |space| space.iter().all(|byte| *byte == 0)).unwrap());
+    assert!(!host.admit(1), "the memory grows while a part of it is away");
+    for (start, count, back) in [(area, 1, false), (area + (1 << 19), 1 << 20, false), (area - 1, 2, false), (area + 1, 0, true), (0, 0, false),
+        (u32::MAX, 2, false), (bytes, 2 << 20, false), (area + (1 << 20), u32::MAX - area - (1 << 20), false)] {
+        host.end.take();
+        assert_eq!((host.aside(start, count, back), host.end.take()), (None, Some(End::Malformed)), "{count} bytes at {start}");
+    }
+    account.limit.store(account.used(), SeqCst);
+    assert_eq!(host.aside(area, 0, true), Some(false));
+    account.limit.store(usize::MAX, SeqCst);
+    assert_eq!(host.aside(area, 0, true), Some(true));
+    assert_eq!(account.used(), before);
+    assert!(host.admit(1));
+    host.refund(1, true);
 }
 
 #[test]

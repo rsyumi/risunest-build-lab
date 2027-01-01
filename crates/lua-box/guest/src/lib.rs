@@ -1,8 +1,9 @@
 //! The engine inside the box. An instance of this module holds one runtime of it, and has one thread.
+mod space;
 use risunest_lua_engine::{AsyncText, Call, Cancellation, Error, Function, GateArgument, Gated, HistoryReturn, HistorySink, Interaction, Runtime, ScalarReturn,
     Services, Setup, TimerCall, VariableReturn, Wait, MEMORY_LABEL};
 use risunest_lua_wire::{self as wire, ask as question, operation, Opening, Read, Reader, Running, Shape, Work, Writer};
-use risunest_native_lua_experimental::{open_packed, start_clock, NATIVE};
+use risunest_native_lua_experimental::{open_packed, start_clock, Runtime as Engine, NATIVE};
 use std::{any::Any, cell::{Cell, RefCell}, time::{Duration, Instant}};
 
 /// Texts of an engine longer than this stay where they are when the app reads them.
@@ -10,6 +11,8 @@ const NEAR: usize = 64;
 const SCRATCH: usize = 4096;
 /// Buffers above this size are not kept for the next message.
 const KEPT: usize = 64 << 10;
+/// The time for what a script does at the end of its objects.
+const COLLECTION: Duration = Duration::from_secs(5);
 
 extern "C" {
     /// Asks the app. The message is read before anything else happens. An answer that fits goes to `out`. A longer one waits
@@ -19,7 +22,7 @@ extern "C" {
 }
 
 thread_local! {
-    static RUNTIME: RefCell<Option<Box<dyn Runtime>>> = const { RefCell::new(None) };
+    static RUNTIME: RefCell<Option<Engine>> = const { RefCell::new(None) };
     /// The space for the next message of the app.
     static MESSAGE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The last answer with the value its message points into. The app reads both after the call has ended.
@@ -146,6 +149,8 @@ fn run(running: Running<'_>) -> Result<risunest_lua_engine::Outcome, Error> {
     })
 }
 
+fn collect() -> Result<(), Error> { RUNTIME.with_borrow_mut(|runtime| runtime.as_mut().expect("an open engine").collect(COLLECTION)) }
+
 fn answer<T: 'static>(value: T, put: for<'t, 's> fn(&mut Writer<'t, 's>, &'t T)) -> u64 {
     let value = Box::new(value);
     let (mut space, _) = ANSWER.take();
@@ -196,6 +201,8 @@ pub extern "C" fn box_call(work: u32, count: usize) -> u64 {
             more
         }
         operation::TEXT => sink(|sink| sink.text(unsafe { std::str::from_utf8_unchecked(&space) })),
+        operation::COLLECT => answer(collect(), |out, done| wire::put_answer(out, done, |_, ()| ())),
+        operation::REST => { space::put_aside(); 0 }
         _ => panic!("unknown work"),
     }
 }

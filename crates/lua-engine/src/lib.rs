@@ -109,7 +109,8 @@ pub trait MemoryBudget: Send + Sync {
 /// What a runtime runs. Each text is a JS string, and enters Lua as Wasmoon passes one.
 #[derive(Clone, Copy)]
 pub enum Call<'a> {
-    /// Runs a source, and drops what it returns.
+    /// Runs a source, and drops what it returns. The interactions that it leaves open, and those that start behind their
+    /// answers, are answered before the run ends, up to 256 of them. A timer is not waited for.
     Source(&'a str),
     /// `callListenMain(mode, key, value, meta)`.
     Listener([&'a [u16]; 4]),

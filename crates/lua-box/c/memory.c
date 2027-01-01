@@ -5,15 +5,33 @@
 #include "memory.h"
 #include <string.h>
 #ifdef _WIN32
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0603
+#undef _WIN32_WINNT
+/* For DiscardVirtualMemory. */
+#define _WIN32_WINNT 0x0603
+#endif
 #include <windows.h>
 static void* reserve(size_t bytes) { return VirtualAlloc(NULL, bytes, MEM_RESERVE, PAGE_NOACCESS); }
 static bool commit(uint8_t* at, size_t bytes) { return !bytes || VirtualAlloc(at, bytes, MEM_COMMIT, PAGE_READWRITE); }
 static void release(void* at, size_t bytes) { (void)bytes; VirtualFree(at, 0, MEM_RELEASE); }
+static size_t page(void) { SYSTEM_INFO info; GetSystemInfo(&info); return info.dwPageSize; }
+/* The pages stay committed, so that a later write cannot fail. */
+static size_t discard(void* at, size_t bytes) { return DiscardVirtualMemory(at, bytes) == ERROR_SUCCESS ? bytes : 0; }
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 static void* reserve(size_t bytes) { void* at = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); return at == MAP_FAILED ? NULL : at; }
 static bool commit(uint8_t* at, size_t bytes) { return !bytes || !mprotect(at, bytes, PROT_READ | PROT_WRITE); }
 static void release(void* at, size_t bytes) { munmap(at, bytes); }
+static size_t page(void) { return (size_t)sysconf(_SC_PAGESIZE); }
+#ifdef __APPLE__
+/* An advice leaves the pages on the account of the process. New ones in their place do not. */
+static size_t discard(void* at, size_t bytes) {
+  return mmap(at, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == at ? bytes : LUA_BOX_LOST;
+}
+#else
+static size_t discard(void* at, size_t bytes) { return madvise(at, bytes, MADV_DONTNEED) ? 0 : bytes; }
+#endif
 #endif
 
 /* The addresses that belong to a size. Few engines leave the first step. */
@@ -76,6 +94,11 @@ uint64_t wasm_rt_grow_memory(wasm_rt_memory_t* memory, uint64_t more) {
   memory->pages = before + more;
   memory->size = old + added;
   return before;
+}
+
+size_t lua_box_discard(wasm_rt_memory_t* memory, size_t start, size_t count) {
+  size_t whole = page(), from = (start + whole - 1) / whole * whole, to = (start + count) / whole * whole;
+  return to > from ? discard(memory->data + from, to - from) : 0;
 }
 
 void wasm_rt_free_memory(wasm_rt_memory_t* memory) {

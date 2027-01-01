@@ -11,6 +11,12 @@ const FREE: usize = 64 << 10;
 /// The rows of a chat cross in pieces of this size.
 const PIECE: u32 = 256 << 10;
 
+/// So many areas may be away from a guest.
+const AREAS: usize = 64;
+
+/// An area that the guest does not use, and how much of it the system has back.
+struct Area { start: u32, end: u32, bytes: usize }
+
 /// Why the host ended the guest, or how the guest ended itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum End {
@@ -54,6 +60,9 @@ pub(super) struct Host {
     waiting: RefCell<Option<Waiting>>,
     /// How many promises of the app are not settled.
     open: Cell<usize>,
+    /// The guest gets no more memory, since it puts aside what it has free.
+    pub(super) resting: Cell<bool>,
+    away: RefCell<Vec<Area>>,
     /// The clock stands still, as for a guest that never looks at it.
     #[cfg(test)]
     pub(super) still: Cell<bool>,
@@ -77,6 +86,7 @@ impl Host {
     pub(super) fn new(functions: Vec<Function>, services: Services, limits: ValueLimits, memory: Option<Arc<dyn MemoryBudget>>) -> Self {
         Self { guest: Cell::new(None), lent: Cell::new(false), run: RefCell::new(None), end: RefCell::new(None), functions, services, limits, memory,
             refused: Cell::new(false), timers: Cell::new(None), waiting: RefCell::new(None), open: Cell::new(0),
+            resting: Cell::new(false), away: RefCell::new(Vec::new()),
             #[cfg(test)]
             still: Cell::new(false) }
     }
@@ -86,7 +96,10 @@ impl Host {
     pub(super) fn ended<T>(&self, result: Result<T, Trap>) -> Option<T> { result.map_err(|trap| self.end(End::Trap(trap))).ok() }
     fn malformed<T>(&self) -> Option<T> { self.end(End::Malformed); None }
 
-    pub(super) fn admit(&self, bytes: usize) -> bool {
+    /// Whether the memory may grow, and perhaps move. A guest takes back what is away first.
+    pub(super) fn admit(&self, bytes: usize) -> bool { !self.resting.get() && self.away.borrow().is_empty() && self.charge(bytes) }
+
+    fn charge(&self, bytes: usize) -> bool {
         let admitted = bytes == 0 || self.memory.as_ref().is_none_or(|memory| memory.try_reserve(bytes));
         if !admitted { self.refused.set(true); }
         admitted
@@ -94,7 +107,36 @@ impl Host {
 
     pub(super) fn refund(&self, bytes: usize, unused: bool) {
         if unused { self.refused.set(true); }
-        if let Some(memory) = self.memory.as_ref().filter(|_| bytes > 0) { memory.release(bytes); }
+        // Only the whole memory comes back without a reason, and the account has the areas that are away.
+        let away = if unused { 0 } else { self.away.take().iter().map(|area| area.bytes).sum() };
+        self.release(bytes - away);
+    }
+
+    fn release(&self, bytes: usize) { if let Some(memory) = self.memory.as_ref().filter(|_| bytes > 0) { memory.release(bytes); } }
+
+    /// Gives an area that the guest does not use back to the system and its bytes back to the account, or the other way
+    /// around. `Some(false)` when nothing happened, and `None` to end the guest.
+    pub(super) fn aside(&self, start: u32, count: u32, back: bool) -> Option<bool> {
+        let mut away = self.away.borrow_mut();
+        if back {
+            let Some(at) = away.iter().position(|area| area.start == start) else { return self.malformed() };
+            if !self.charge(away[at].bytes) { return Some(false); }
+            away.swap_remove(at);
+            return Some(true);
+        }
+        let end = start.checked_add(count).filter(|end| *end > start && away.len() < AREAS && away.iter().all(|area| *end <= area.start || area.end <= start));
+        let (Some(end), Some(guest)) = (end, self.guest.get()) else { return self.malformed() };
+        let Some(bytes) = guest.discard(self, start, count) else { return self.malformed() };
+        if bytes == 0 { return Some(false); }
+        self.release(bytes);
+        away.push(Area { start, end, bytes });
+        Some(true)
+    }
+
+    /// The bytes that the system does not have back.
+    pub(super) fn held(&self) -> usize {
+        let whole = self.guest.get().map_or(0, |guest| guest.read(self, |memory| memory.len()));
+        whole - self.away.borrow().iter().map(|area| area.bytes).sum::<usize>()
     }
 
     /// The clock that the guest reads, in nanoseconds, or `None` to end it. It looks at it often, and so ends soon.
