@@ -10837,6 +10837,12 @@
       "sha256": "c0325804ad96f3c58911f9a8cd6640710c636228e04a8ab1b9396137dcc3c10d"
     },
     {
+      "path": "public/licenses/lua-box.txt",
+      "mode": "100644",
+      "bytes": 21227,
+      "sha256": "80d413884a12e075af97e834f57f1053a22de815f02f8614c4d36de7678add51"
+    },
+    {
       "path": "public/licenses/lua-worker.txt",
       "mode": "100644",
       "bytes": 2289,
