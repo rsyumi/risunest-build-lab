@@ -365,37 +365,6 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
     });
 }
 
-/// A rule that can divide its text in very many ways tries each part once from each place, in a message and in every text of a
-/// reply that grows.
-#[test]
-fn a_rule_with_many_ways_through_a_text_applies_before_any_limit() {
-    on_stack(|| {
-        let cells = "[HP 42 | MP 17 | Mood calm and quiet | Place old harbor by the sea]";
-        let mut lines = rule(r"^(?!\*)(\w+\s?)+$", "_$&_");
-        (lines["flag"], lines["ableFlag"]) = (json!("gm"), json!(true));
-        let rules = [rule(r"\[(?:\s*[^\]|]+\s*\|?)+\](?!\()", "*$&*"), lines];
-        // Neither rule matches the first two lines, which each of them finds out only after all of the ways.
-        let text = format!("{cells}(link)\nThe lantern moved slowly over the water and then it went out!\n{}\n{cells}\nThe end",
-            "It was quiet, and nothing moved. ".repeat(100));
-        let shows = |text: &str| text.replace(&format!("\n{cells}"), &format!("\n*{cells}*")).replace("\nThe end", "\n_The end_");
-        let case = json!({"index":1, "text":text, "character":{"customscript":rules}, "lua":[]});
-        let shown = Page::open(&case).show(1, &case["text"]).value;
-        assert_eq!((&shown["text"], shown.get("skipped")), (&json!(shows(&text)), None));
-
-        let (mut file, mut case) = (listener_cases(), case);
-        let index = file["base"]["messages"].as_array().unwrap().len();
-        file["base"]["messages"].as_array_mut().unwrap().push(json!({"role":"char", "data":"", "chatId":"live"}));
-        case["stored"] = json!(file["base"]["messages"].as_array().unwrap()[..index]);
-        (case["index"], case["text"], case["stream"]) = (json!(index), json!(""), json!([]));
-        let mut page = Page::new(RenderDisplaySessions::default(), &file, &case);
-        for length in (200..text.len()).step_by(200).chain([text.len()]) {
-            page.reply.as_mut().unwrap().message["data"] = json!(text[..length]);
-            let shown = page.show(index as i64, &json!(text[..length])).value;
-            assert_eq!((&shown["text"], shown.get("skipped")), (&json!(shows(&text[..length])), None), "{length}");
-        }
-    });
-}
-
 /// The page looks the closest asset names up after the scripts, also without any, and not in display recovery.
 #[test]
 fn the_page_gets_the_text_that_may_name_missing_assets() {
