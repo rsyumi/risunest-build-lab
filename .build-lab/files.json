@@ -6742,7 +6742,7 @@
       "path": "crates/lua-box/src/lib.rs",
       "mode": "100644",
       "bytes": 9356,
-      "sha256": "aa174cb002492dfe5dbefa4a29df81d34bf748f8ea48229c4e34f20231951e39"
+      "sha256": "07026373c02aa53eef741090905154d2945cc882c6797aba41f2cdf749c52012"
     },
     {
       "path": "crates/lua-box/src/raw.rs",

@@ -23,7 +23,7 @@ const SETUP: Duration = Duration::from_secs(60);
 const CHECK: usize = 256 << 20;
 /// An engine rests after it took more memory than this, and than it held before. The second keeps the work for it in
 /// proportion, as the collector of Lua does.
-const REST: usize = 8 << 20;
+const REST: usize = 4 << 20;
 /// The time for a rest. A script can have code for the end of its objects, which runs then.
 const RESTING: Duration = Duration::from_secs(5);
 
