@@ -18,7 +18,10 @@ if [ ! -f "$emsdk/ready" ]; then
   git clone -q https://github.com/emscripten-core/emsdk.git "$emsdk"
   git -C "$emsdk" checkout -q "$EMSDK_COMMIT"
   EMSDK_KEEP_DOWNLOADS=1 "$emsdk/emsdk" install "$EMSCRIPTEN" > "$tools/emsdk.log" || { tail -20 "$tools/emsdk.log"; exit 1; }
-  (cd "$emsdk/downloads" && sha256sum ./*)
+  (cd "$emsdk/downloads" && sha256sum --check --strict --quiet) <<'SUMS'
+7f9040402eddaa48a673ba1d4268a83b3271222fe6534d7d579f8607e715ebd0  0c579737e35d4ae5609d3984dbda51ac113f7dff-wasm-binaries.tar.xz
+14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647  node-v24.19.0-linux-x64.tar.xz
+SUMS
   "$emsdk/emsdk" activate "$EMSCRIPTEN" > /dev/null
   touch "$emsdk/ready"
 fi
@@ -51,7 +54,7 @@ clean cargo build --release --locked --target wasm32-unknown-emscripten --manife
 clean emcc "$work/target/wasm32-unknown-emscripten/release/liblua_box_guest.a" -o "$work/guest.wasm" \
   -O3 -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sSTANDALONE_WASM=1 --no-entry -sERROR_ON_UNDEFINED_SYMBOLS=0 \
   -sEXPORTED_FUNCTIONS=_box_alloc,_box_free,_box_call \
-  -sINITIAL_MEMORY=4194304 -sMAXIMUM_MEMORY=335544320 -sALLOW_MEMORY_GROWTH=1 -sABORTING_MALLOC=0 -sSTACK_SIZE=1048576
+  -sINITIAL_MEMORY=4194304 -sMAXIMUM_MEMORY=1073741824 -sALLOW_MEMORY_GROWTH=1 -sABORTING_MALLOC=0 -sSTACK_SIZE=1048576
 clean "$wabt/build/wasm2c" "$work/guest.wasm" -n guest --num-outputs=8 -o "$work/c/guest.c"
 # Every jump back passes one of these labels.
 sed -i -E 's/^( *var_L[0-9]+:) *$/\1 BOX_LOOP/' "$work"/c/guest_*.c

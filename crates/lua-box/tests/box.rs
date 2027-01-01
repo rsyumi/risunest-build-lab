@@ -1,7 +1,7 @@
 //! The packed guest as the build compiles it.
 use risunest_lua_box::{Fault, LuaBox};
 use risunest_lua_wire::Outcome;
-use risunest_native_lua_experimental::{Cancellation, Limits, Scalar, ValueLimits};
+use risunest_native_lua_experimental::{Cancellation, InteractionReply, Limits, Scalar, ValueLimits};
 use std::time::Duration;
 
 const LIMITS: Limits = Limits { memory_bytes: 256 << 20, source_bytes: 8 << 20,
@@ -10,6 +10,7 @@ const LIMITS: Limits = Limits { memory_bytes: 256 << 20, source_bytes: 8 << 20,
 fn run(script: &str) -> Result<Outcome, Fault> {
     std::thread::scope(|scope| std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, || {
         let mut engine = LuaBox::new(LIMITS)?;
+        engine.install(&[], |_| None, |_| true, |_| InteractionReply::Timer)?;
         engine.load(script, Duration::from_secs(60), None, Cancellation::default())?;
         engine.handler("answer", &[], Duration::from_secs(60), None, Cancellation::default())
     }).unwrap().join().unwrap())
@@ -21,7 +22,7 @@ fn answer(script: &str) -> f64 {
 
 #[test]
 fn a_script_runs_in_the_packed_guest() {
-    assert_eq!(answer("function answer() local sum = 0 for i = 1, 1000 do sum = sum + i % 7 end return sum / 4 end"), 749.25);
+    assert_eq!(answer("function answer() local sum = 0 for i = 1, 1000 do sum = sum + i % 7 end return sum / 4 end"), 750.75);
 }
 
 #[test]

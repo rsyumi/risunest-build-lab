@@ -6645,8 +6645,8 @@
     {
       "path": "crates/lua-box/build.rs",
       "mode": "100644",
-      "bytes": 3814,
-      "sha256": "0f6f2952aabb4f28edb34f6bdf18b74171aef77682235615a4791ff898c12a8f"
+      "bytes": 3714,
+      "sha256": "1c7736db09f3c2701bf69cdbc481ad339c1dd71e22ca804045f601a7deb43322"
     },
     {
       "path": "crates/lua-box/c/generated.h",
@@ -6705,8 +6705,8 @@
     {
       "path": "crates/lua-box/make-guest.sh",
       "mode": "100644",
-      "bytes": 3523,
-      "sha256": "788929801a4982aa4617931e00a9f643cb5dc28b7fbf14df38729f13a5dc16c4"
+      "bytes": 3784,
+      "sha256": "199d18b296b4786bc77885a03f6eb92efe8faaabb67853ba3227969967477988"
     },
     {
       "path": "crates/lua-box/src/lib.rs",
@@ -6717,8 +6717,8 @@
     {
       "path": "crates/lua-box/tests/box.rs",
       "mode": "100644",
-      "bytes": 1711,
-      "sha256": "8574d66895b31314c2f4fe1b7ae287d7b210c0cbc74965c1f6f09fe410540a68"
+      "bytes": 1808,
+      "sha256": "e02b673f3fd71a3232de93b1477b7acdfd20b657afad56bfe82a6afe181cbd4f"
     },
     {
       "path": "crates/lua-src-terminal/Cargo.toml",

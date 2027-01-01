@@ -63,9 +63,6 @@ fn main() {
     build.define("WASM_RT_USE_MMAP", "0").define("WASM_RT_MEMCHECK_BOUNDS_CHECK", "1");
     // c/generated.h looks at the depth of the stack.
     build.define("WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION", "1");
-    if env::var_os("CARGO_FEATURE_PROBE").is_some() {
-        build.define("BOX_PROBE", "1");
-    }
     build.include("c").include(&guest).files(c_files(Path::new("c"))).files(c_files(&guest));
     build.compile("risunest_lua_box");
 }
