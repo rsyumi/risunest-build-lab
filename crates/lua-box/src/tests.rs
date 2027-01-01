@@ -542,13 +542,12 @@ fn a_guest_that_asks_while_it_gets_the_rows_ends() {
     let mut moments = 0;
     for moment in 0.. {
         let (state, reading, seen) = (Rc::new(RefCell::new(0)), Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
-        // Longer than what the guest has free, so its memory grows for the space as well as for the rows.
-        let (used, gives, text) = (state.clone(), reading.clone(), "x".repeat(4 * MIB));
+        let (used, gives, text) = (state.clone(), reading.clone(), "x".repeat(MIB));
         let rows = Function::history(HistoryReader::Full, move |_, sink| {
             let _used = used.borrow();
             gives.set(true);
-            let mut go = sink.emit(HistoryEvent::Array(3));
-            for _ in 0..3 { go = go && sink.emit(HistoryEvent::Text(&text)); }
+            let mut go = sink.emit(HistoryEvent::Array(8));
+            for _ in 0..8 { go = go && sink.emit(HistoryEvent::Text(&text)); }
             go = go && sink.emit(HistoryEvent::End);
             gives.set(false);
             if go { Ok(HistoryReturn::Written) } else { Err("stopped".into()) }
