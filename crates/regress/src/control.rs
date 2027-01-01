@@ -40,7 +40,7 @@ impl<Input: InputIndexer> ExecutionPolicy<Input> for Unbounded {
         range: Range<Input::Position>, pos: &mut Input::Position, icase: bool,
     ) -> Result<bool, Infallible> {
         Ok(if icase { crate::matchers::backref_icase(input, dir, range, pos) }
-            else { crate::matchers::backref(input, dir, range, pos) })
+            else { crate::matchers::backref(input, dir, range, pos) && !input.inside_character(*pos) })
     }
 }
 
@@ -302,6 +302,27 @@ mod checked {
         }
 
         #[test]
+        fn a_backreference_matches_neither_half_of_a_character_nor_its_own_group() {
+            let (high, low) = (0xd83d, 0xde00);
+            for (pattern, flags, text, expected) in [
+                (r"(\ud83d)-\1", "u", vec![high, 45, high, low], None),
+                (r"(\ud83d)-\1", "u", vec![high, 45, high, 97], Some((0..3, Some(0..1)))),
+                (r"(?<=\1-(\ude00))a", "u", vec![high, low, 45, low, 97], None),
+                // A group that is open has no end yet, also where it had one in an attempt before.
+                (r"(ab|\1)a", "", vec![97, 98, 98], Some((0..1, Some(0..0)))),
+                (r"(?:(ab|\1)-)+", "", vec![97, 98, 45, 45], Some((0..4, Some(3..3)))),
+            ] {
+                let regex = crate::Regex::with_flags(pattern, flags).unwrap();
+                let group = |found: Option<(crate::Range, Vec<Option<crate::Range>>)>| found.map(|(range, groups)| (range, groups[0].clone()));
+                let budget = &mut MatchBudget::new(limits(), None, None);
+                let (found, plain) = if flags == "u" { (regex.find_first_from_utf16_controlled(&text, 0, budget), regex.find_from_utf16(&text, 0).next()) }
+                    else { (regex.find_first_from_ucs2_controlled(&text, 0, budget), regex.find_from_ucs2(&text, 0).next()) };
+                assert_eq!(group(found.unwrap().map(|found| (found.range, found.captures))), expected, "{pattern}");
+                assert_eq!(group(plain.map(|found| (found.range, found.captures))), expected, "{pattern}");
+            }
+        }
+
+        #[test]
         fn a_full_comparison_chunk_requires_polling_before_the_next_action() {
             let cancelled = AtomicBool::new(false);
             let mut budget = MatchBudget::new(limits(), Some(&cancelled), None);
@@ -353,7 +374,8 @@ mod checked {
             range: Range<Input::Position>, pos: &mut Input::Position, icase: bool,
         ) -> Result<bool, MatchAbort> {
             if icase { crate::matchers::backref_icase_controlled(input, dir, range, pos, self.0) }
-            else { input.subrange_eq_controlled(dir, pos, range, self.0) }
+            // A group that holds half of a pair is not equal to half of a character.
+            else { Ok(input.subrange_eq_controlled(dir, pos, range, self.0)? && !input.inside_character(*pos)) }
         }
     }
 }
