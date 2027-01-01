@@ -132,11 +132,6 @@ where
         self.next_left(&mut pos)
     }
 
-    /// Whether `pos` is between the halves of a surrogate pair that are one character here.
-    fn inside_character(&self, pos: Self::Position) -> bool {
-        self.next_left_pos(pos).is_some_and(|left| self.next_right_pos(left) != Some(pos))
-    }
-
     /// Check if the subrange `range` is byte-for-byte equal to a range of the same length from the current position `pos`.
     /// If `dir` is FORWARD, then the range is checked starting at `pos` and ending at `pos + range.len()`.
     /// If `dir` is BACKWARD, then the range is checked starting at `pos - range.len()` and ending at `pos`.
