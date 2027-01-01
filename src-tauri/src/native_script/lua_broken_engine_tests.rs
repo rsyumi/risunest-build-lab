@@ -219,6 +219,7 @@ fn a_call_gets_a_new_engine_when_the_last_one_ended_after_a_good_run() {
     // The same after the code of the card has loaded. An engine that always ends there cannot run the card.
     let act = |hands: &Hands, _: &str| Ok(Outcome::Handler(Scalar::Number(hands.runs as f64)));
     let engine = Broken::short(1, act);
+    let mut host = super::host();
     assert_eq!((number(broken(&mut host, engine, false).0), engine.opened.load(Ordering::Relaxed), host.cached()), (1.0, 2, true));
     let engine = Broken::short(usize::MAX, act);
     let status = broken(&mut super::host(), engine, false).0.unwrap().status;

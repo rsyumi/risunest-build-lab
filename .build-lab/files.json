@@ -6765,8 +6765,8 @@
     {
       "path": "crates/lua-box/src/tests.rs",
       "mode": "100644",
-      "bytes": 39844,
-      "sha256": "5902844998929cc3a881ce052fd8f6d9e4aa1934b37e628812f497980c4ba07b"
+      "bytes": 39955,
+      "sha256": "3b00918816aa2bfdeb33a8b4e39a88ae25d996aa29aee0079d9a94cf51cf3c43"
     },
     {
       "path": "crates/lua-box/src/watch.rs",
@@ -17103,8 +17103,8 @@
     {
       "path": "src-tauri/src/native_script/lua_broken_engine_tests.rs",
       "mode": "100644",
-      "bytes": 16741,
-      "sha256": "62863a3acac821cf3abcd5bf1de9d1797e9964dfb00114de1de555fee51b67ae"
+      "bytes": 16775,
+      "sha256": "8c36103c5f5c4b6a9a1a2f8ad83e4554b945b52eec86017d94af05fad4b0e292"
     },
     {
       "path": "src-tauri/src/native_script/lua_display.rs",
