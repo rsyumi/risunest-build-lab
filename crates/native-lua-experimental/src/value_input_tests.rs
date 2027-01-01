@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 fn finish(runtime: &mut Runtime) -> Step {
     for _ in 0..100_000 { let result = runtime.step(); if result != Step::Suspended { return result; } }
-    panic!("values test exceeded its bound of yields");
+    panic!("values test exceeded scheduler bound");
 }
 fn source(runtime: &mut Runtime, source: &str) {
     runtime.start_ignoring_result(source, Duration::from_secs(5), Cancellation::default()).unwrap();

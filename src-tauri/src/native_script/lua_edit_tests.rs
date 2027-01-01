@@ -228,13 +228,13 @@ fn conversation(store: &Rc<RefCell<PersistentStore>>) -> Json {
     store.borrow().read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value
 }
 fn host_with(capacity: usize) -> LuaHost {
-    LuaHost::new(Limits::default(), Deadlines::default(), capacity).unwrap()
+    LuaHost::new(Limits { instructions_per_slice: 100_000, ..Limits::default() }, Deadlines::default(), capacity).unwrap()
 }
 // The normal runtime profile's `scriptingEngineCacheEntries`.
 fn host() -> LuaHost { host_with(16) }
 // Both deadline classes at `deadline`.
 fn timed(deadline: Duration) -> LuaHost {
-    LuaHost::new(Limits::default(), Deadlines { listener: deadline, user_started: deadline }, 16).unwrap()
+    LuaHost::new(Limits { instructions_per_slice: 1_000, ..Limits::default() }, Deadlines { listener: deadline, user_started: deadline }, 16).unwrap()
 }
 // The store path, which reads the store through the access scope.
 fn source(access: &Rc<ScriptStoreAccess>, store: &Rc<RefCell<PersistentStore>>, budget: &Budget) -> Rc<dyn Conversation> {
