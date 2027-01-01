@@ -13,8 +13,8 @@ for check in call inline none; do
   [ -z "${ADB_RUN:-}" ] || { adb push "$here/host/lua-wall-$check" "/data/local/tmp/lua-wall-$check" > /dev/null; adb shell chmod 755 "/data/local/tmp/lua-wall-$check"; }
 done
 bash "$here/engine.sh" call; rm -rf "$here"/host/target-*
-for round in 1 2 3; do
-  for check in $(case $round in 1) echo call inline none ;; 2) echo inline none call ;; *) echo none call inline ;; esac); do
+for turn in "call inline none" "inline none call" "none call inline"; do
+  for check in $turn; do
     if [ -n "${ADB_RUN:-}" ]; then
       adb shell "/data/local/tmp/lua-wall-$check $label/$check /data/local/tmp/wall/$check.jsonl brief; echo exit \$?"; adb shell cat "/data/local/tmp/wall/$check.jsonl" >> "$out/$label-checks.jsonl"
     else

@@ -269,7 +269,7 @@ fn late(report: &mut Report, service: &Rc<Service>) {
         "endless_index", "endless_finalizer", "endless_yield"] {
         for cancelled in [false, true] {
             for (label, form) in FORMS {
-                let (mut times, mut good, mut last) = (Vec::new(), true, None);
+                let (mut times, mut before, mut wrong) = (Vec::new(), 0, None);
                 for _ in 0..7 {
                     let mut engine = loaded(service, form);
                     let cancellation = free();
@@ -283,13 +283,15 @@ fn late(report: &mut Report, service: &Rc<Service>) {
                     if let Some(other) = other { let _ = other.join(); }
                     times.push(ended.saturating_duration_since(due).as_secs_f64() * 1000.0);
                     let reason = if cancelled { Terminal::Cancelled } else { Terminal::Deadline };
-                    good &= outcome == Ok(Outcome::Terminal(reason)) || (form.walled && cancelled && matches!(outcome, Err(Fault::Trap(_))));
-                    last = Some(outcome);
+                    // A thread that did not run for all of its time ends before the script begins.
+                    if matches!(&outcome, Ok(Outcome::Failed(text)) if text.ends_with("invocation already terminated")) { before += 1; continue; }
+                    if outcome != Ok(Outcome::Terminal(reason)) && !(form.walled && cancelled && matches!(outcome, Err(Fault::Trap(_)))) { wrong = Some(outcome); }
                 }
                 let (middle, _) = middle(&mut times);
+                let good = wrong.is_none();
                 report.failed |= !good;
-                report.line("late", &format!("\"ok\":{good},\"form\":\"{label}\",\"place\":\"{name}\",\"cancelled\":{cancelled},\"ms\":{middle:.4},\"most_ms\":{:.4}", times[times.len() - 1]));
-                if !good { report.check("late", false, &format!("{label} {name} {last:?}")); }
+                report.line("late", &format!("\"ok\":{good},\"form\":\"{label}\",\"place\":\"{name}\",\"cancelled\":{cancelled},\"before\":{before},\"ms\":{middle:.4},\"most_ms\":{:.4}", times[times.len() - 1]));
+                if !good { report.check("late", false, &format!("{label} {name} {wrong:?}")); }
             }
         }
     }

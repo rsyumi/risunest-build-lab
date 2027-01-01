@@ -843,8 +843,8 @@
     {
       "path": "benchmarks/lua-wall/checks.sh",
       "mode": "100644",
-      "bytes": 1962,
-      "sha256": "13e5af1ecee4cb8e5551a2488ac74769c0c16d901e30e0427566f1fa9b1db91d"
+      "bytes": 1911,
+      "sha256": "d877d108cad93a510cb239f3eaf536fa11daecb47e1d9c5537e3f11128258473"
     },
     {
       "path": "benchmarks/lua-wall/engine.sh",
@@ -927,8 +927,8 @@
     {
       "path": "benchmarks/lua-wall/host/src/bench.rs",
       "mode": "100644",
-      "bytes": 22676,
-      "sha256": "52fc207e85b1a90a6f69b9f71cd55d639b48cdbe60063841965f942365edaed5"
+      "bytes": 22968,
+      "sha256": "ee0fb74de208be214c3271abac6e852268263ea714c412ea3fa5fbbdeedc71cc"
     },
     {
       "path": "benchmarks/lua-wall/host/src/lib.rs",
