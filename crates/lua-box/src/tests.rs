@@ -302,8 +302,10 @@ fn a_function_of_the_app_has_its_stack_wherever_it_is_called() {
             let (least, full) = (Rc::new(Cell::new(usize::MAX)), Rc::new(Cell::new(false)));
             assert_eq!(nest(&least, &full), Ok(Outcome::Loaded));
             assert!(full.get());
-            let left = stack - (std::ptr::from_ref(&top).addr() - least.get());
-            println!("{} KiB left of {} KiB", left >> 10, stack >> 10);
+            let (top, end) = (std::ptr::from_ref(&top).addr(), raw::end_of_stack());
+            assert!(top - end > stack - (64 << 10));
+            let left = least.get() - end;
+            println!("{} KiB left of {} KiB", left >> 10, (top - end) >> 10);
             assert!(left > kept - (64 << 10), "{left} bytes of {stack}");
         }).unwrap().join().unwrap();
     }

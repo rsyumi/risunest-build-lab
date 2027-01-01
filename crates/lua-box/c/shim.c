@@ -93,7 +93,7 @@ static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK start(PINIT_ONCE own, PVOID argument, PVOID* context) { (void)own; (void)argument; (void)context; wasm_rt_init(); return TRUE; }
 static void started(void) { InitOnceExecuteOnce(&once, start, NULL, NULL); }
 
-static void stack(uintptr_t* low, uintptr_t* high) {
+void lua_box_thread(uintptr_t* low, uintptr_t* high) {
   ULONG_PTR from, to;
   GetCurrentThreadStackLimits(&from, &to);
   *low = from; *high = to;
@@ -103,12 +103,12 @@ static pthread_once_t once = PTHREAD_ONCE_INIT;
 static void started(void) { pthread_once(&once, wasm_rt_init); }
 
 #ifdef __APPLE__
-static void stack(uintptr_t* low, uintptr_t* high) {
+void lua_box_thread(uintptr_t* low, uintptr_t* high) {
   *high = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
   *low = *high - pthread_get_stacksize_np(pthread_self());
 }
 #else
-static void stack(uintptr_t* low, uintptr_t* high) {
+void lua_box_thread(uintptr_t* low, uintptr_t* high) {
   pthread_attr_t attributes;
   void* from;
   size_t bytes;
@@ -126,7 +126,7 @@ static uintptr_t lowest(void) {
   static WASM_RT_THREAD_LOCAL uintptr_t known;
   if (!known) {
     uintptr_t low, high;
-    stack(&low, &high);
+    lua_box_thread(&low, &high);
     size_t kept = (high - low) / 4, most = (size_t)2 << 20;
     known = high ? low + (kept < most ? kept : most) : UINTPTR_MAX;
   }

@@ -18,6 +18,8 @@ mod ffi {
         pub fn lua_box_close(own: *mut LuaBox);
         #[cfg(test)]
         pub fn lua_box_probe_table(own: *mut LuaBox);
+        #[cfg(test)]
+        pub fn lua_box_probe_stack() -> usize;
     }
 }
 
@@ -80,6 +82,10 @@ impl Drop for Guest {
         unsafe { ffi::lua_box_close(self.raw.as_ptr()) }
     }
 }
+
+/// Where the stack of this thread ends. A system may give a thread a larger one than it asked for.
+#[cfg(test)]
+pub(super) fn end_of_stack() -> usize { unsafe { ffi::lua_box_probe_stack() } }
 
 struct Flag(NonNull<ffi::LuaBox>);
 unsafe impl Send for Flag {}
