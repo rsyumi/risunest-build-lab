@@ -17,6 +17,7 @@ use super::export::ExportedRisuSave;
 #[cfg(feature = "native-kei-upload-pilot")]
 use super::kei::KeiUploadResult;
 use super::content_change_index::{ContentChangeWindow, ContentKey};
+use super::kept::JobStore;
 use super::later_checkpoint::Pace;
 use super::lww::{AdmissionWait, IntentAdmissionGuard};
 use super::receive_batches as receive;
@@ -501,8 +502,8 @@ impl PersistentStoreState {
     pub(crate) fn open_admitted_native_job_store(
         &self,
         operation: &RendererOperationGuard,
-    ) -> StoreResult<PersistentStore> {
-        with_store_mutex_admitted(self, operation, PersistentStore::open_native_job_store)
+    ) -> StoreResult<JobStore> {
+        with_store_mutex_admitted(self, operation, PersistentStore::job_store)
     }
 
     pub(crate) fn open_admitted_receive_job_store(
@@ -863,7 +864,8 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
 
 #[cfg(test)]
 impl PersistentStoreState {
-    pub(crate) fn with_test_store(store: PersistentStore) -> Self {
+    pub(crate) fn with_test_store(mut store: PersistentStore) -> Self {
+        store.keep_connections();
         Self { store: Mutex::new(Some(store)), opened_once: AtomicBool::new(true), ..Self::default() }
     }
 
@@ -1516,6 +1518,7 @@ fn open_persistent_store(
             pace,
         );
     }
+    persistent_store.keep_connections();
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
     // The first open of the process lists what ended processes left while it still holds the

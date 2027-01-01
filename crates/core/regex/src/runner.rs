@@ -1193,7 +1193,6 @@ impl<P: TextProcessor> Run<'_, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::tests::RUNAWAY;
     use risunest_ir::budget::{Limits, OwnedVec};
     use risunest_ir::chat::MessageRole;
     use risunest_ir::stage::TextOutput;
@@ -2007,7 +2006,7 @@ mod tests {
             cancel).unwrap()
     }
 
-    /// A search of [`RUNAWAY`] in this input does not end soon.
+    /// `(?=a)(?:a+)+$` backtracks exponentially on this input. The lookahead keeps it on the general engine.
     fn catastrophic() -> String { format!("{}!", "a".repeat(40)) }
 
     fn skipped(runner: &Runner<impl TextProcessor>) -> Vec<(usize, StageError)> {
@@ -2017,7 +2016,7 @@ mod tests {
     #[test]
     fn a_search_limit_skips_its_rule_and_later_rules_run() {
         let budget = budget();
-        let scripts = vec![plain(RUNAWAY, "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
+        let scripts = vec![plain("(?=a)(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
             plain("(?=a)(a|b)*[c-z]", "Y", ScriptMode::EditOutput, "", &budget)];
         let mut config = ScriptRunnerConfig::new(scripts);
         // The first rule tries every way to divide a short run; the third keeps an entry for every character.
@@ -2088,14 +2087,14 @@ mod tests {
     fn the_run_budget_reaches_into_a_search() {
         // The search would stop at its own limit and skip the rule; the run's work limit ends the run first.
         let budget = budget_with(200_000, 1 << 26, Arc::new(AtomicBool::new(false)));
-        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![plain(RUNAWAY, "X", ScriptMode::EditOutput, "", &budget)]), NoCbs,
+        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]), NoCbs,
             ResultLimits::NORMAL);
         assert_eq!(runner.run(request(ScriptMode::EditOutput, &catastrophic(), &budget), &budget).unwrap_err(), StageError::Limit(Cow::Borrowed("work")));
         assert!(runner.report().skipped.is_empty());
         // Cancellation stops a search that would otherwise run to its own limit and skip the rule.
         let cancel = Arc::new(AtomicBool::new(false));
         let budget = budget_with(1 << 40, 1 << 26, cancel.clone());
-        let mut config = ScriptRunnerConfig::new(vec![plain(RUNAWAY, "X", ScriptMode::EditOutput, "", &budget)]);
+        let mut config = ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]);
         config.match_limits = MatchLimits { work_units: 1 << 26, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         let memory = Arc::new(TimeoutMemory::default());
@@ -2256,7 +2255,7 @@ mod tests {
     fn a_stopped_rule_stays_out_of_the_other_rows_of_the_prompt() {
         let budget = budget();
         let mode = ScriptMode::EditProcess;
-        let mut config = ScriptRunnerConfig::new(vec![plain(RUNAWAY, "X", mode, "", &budget), plain("!", "?", mode, "", &budget)]);
+        let mut config = ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "X", mode, "", &budget), plain("!", "?", mode, "", &budget)]);
         config.match_limits = MatchLimits { work_units: 100_000, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         runner.set_output_limits(Arc::new(OutputLimits::new(None)));
@@ -2362,7 +2361,7 @@ mod tests {
         let budget = budget();
         let memory = Arc::new(TimeoutMemory::default());
         let run = |time: Duration, source: &str| {
-            let mut config = ScriptRunnerConfig::new(vec![plain(RUNAWAY, "@@repeat_back end", ScriptMode::EditOutput, "", &budget)]);
+            let mut config = ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "@@repeat_back end", ScriptMode::EditOutput, "", &budget)]);
             config.match_limits.time = time;
             let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
             runner.set_output_limits(Arc::new(OutputLimits::default().with_memory(memory.clone())));
