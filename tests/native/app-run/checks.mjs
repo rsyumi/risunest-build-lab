@@ -348,15 +348,10 @@ async function loaded(s) {
     return ms
 }
 
-/**
- * Rows of a chat that was just opened, and the page-out after a reply, can still be under way. The page lets go of a whole
- * chat half a second after the last step of a write, which a slow disk makes long, so the second begins at its answer.
- */
+/** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
 export async function atRest(s) {
-    const working = ({ command }) => command === 'render_display_start' || command.startsWith('pds_commit')
-    // A call that went away with its page never gets an answer.
-    const ended = ({ at, ms }) => at + (ms ?? Math.min(Date.now() - at, 10_000))
-    await until(() => !s.app.ipc.some(call => working(call) && Date.now() - ended(call) <= 1_000), 'the page at rest')
+    const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
+    await until(() => Date.now() - (s.app.ipc.findLast(working)?.at ?? 0) > 1_000, 'the page at rest')
 }
 
 /** The messages above the last reply keep what the screen built for them, and the page reads no whole chat. */
@@ -438,14 +433,15 @@ const sends = [
         const done = s.expect()
         await s.press(index, 'button:has(> svg.lucide-bot)')
         await s.dialog('Input Tokens')
-        // The engines differ in the spaces between the fields of a line, and the languages of the machines in the commas of a number.
-        const lines = rows => rows.map(row => row.replace(/[\s,]/g, '')).filter(Boolean)
+        // The engines differ in the spaces between the fields of a line.
+        const lines = rows => rows.map(row => row.replace(/\s/g, '')).filter(Boolean)
         const table = async () => lines(await s.app.evaluate(() => __appRun.all('.risunest-dialog .tabular-nums > :not(p)').map(__appRun.text)))
-        const totals = [`Estimated tokens ${inputTokens + outputTokens} / ${maxContext}`, `Input Tokens ${inputTokens} Output Tokens ${outputTokens}`]
+        const count = tokens => tokens.toLocaleString('en-US')
+        const totals = [`Estimated tokens ${count(inputTokens + outputTokens)} / ${count(maxContext)}`, `Input Tokens ${count(inputTokens)} Output Tokens ${count(outputTokens)}`]
         assert.deepEqual(await table(), lines(totals))
         await s.do('click', '.risunest-dialog .tabular-nums button[aria-expanded="false"]')
         const parts = [['Prompt', 'prompt'], ['Character Description', 'description'], ['Persona Prompt', 'persona'], ['Chat', 'chat']]
-        assert.deepEqual(await table(), lines([...totals, parts.map(([label, part]) => `${label} ${tokenBreakdown[part]} Tokens`).join(' ')]))
+        assert.deepEqual(await table(), lines([...totals, parts.map(([label, part]) => `${label} ${count(tokenBreakdown[part])} Tokens`).join(' ')]))
         await s.do('click', '.risunest-dialog button[aria-label="Close"]')
         await s.noDialog()
         await done()
