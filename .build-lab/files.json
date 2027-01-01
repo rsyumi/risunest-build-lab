@@ -15687,8 +15687,8 @@
     {
       "path": "src-tauri/src/native_generation/commands_tests.rs",
       "mode": "100644",
-      "bytes": 435142,
-      "sha256": "6b723b8e3ba937ba15115f5b9f6585e1be369c29598a068ae2d6b42715839e61"
+      "bytes": 435440,
+      "sha256": "6cbdd8b802b2e4b304419630fd1b7ee210ba2a84308e4048acc9d2694ed5f172"
     },
     {
       "path": "src-tauri/src/native_generation/deepseek_send_commands_tests.rs",
