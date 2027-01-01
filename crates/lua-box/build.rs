@@ -59,6 +59,10 @@ fn main() {
     for flag in ["-fno-optimize-sibling-calls", "-frounding-math", "-fsignaling-nans"] {
         build.flag_if_supported(flag);
     }
+    // One pass of GCC takes minutes for the largest functions and makes nothing faster that is optimized already.
+    if build.get_compiler().is_like_gnu() {
+        build.flag("-fno-tree-ccp");
+    }
     // Memory moves when it grows, so the code must not keep its address. Every access is checked, without guard pages.
     build.define("WASM_RT_USE_MMAP", "0").define("WASM_RT_MEMCHECK_BOUNDS_CHECK", "1");
     // c/generated.h looks at the depth of the stack.

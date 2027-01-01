@@ -4636,6 +4636,7 @@ dependencies = [
  "risunest-formats",
  "risunest-ir",
  "risunest-lorebook",
+ "risunest-lua-box",
  "risunest-lua-engine",
  "risunest-memory",
  "risunest-native-lua-experimental",
@@ -4768,8 +4769,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "risunest-lua-box"
+version = "0.1.0"
+dependencies = [
+ "brotli-decompressor",
+ "cc",
+ "risunest-lua-engine",
+ "risunest-lua-wire",
+]
+
+[[package]]
 name = "risunest-lua-engine"
 version = "0.1.0"
+
+[[package]]
+name = "risunest-lua-wire"
+version = "0.1.0"
+dependencies = [
+ "risunest-lua-engine",
+]
 
 [[package]]
 name = "risunest-macos-bench"
