@@ -829,6 +829,102 @@
       "sha256": "be1eb23125c4917267b14bb10fd54d39616f9fe7884dc8250e09413ff4a9568b"
     },
     {
+      "path": "benchmarks/lua-wall/build-guest.sh",
+      "mode": "100755",
+      "bytes": 2263,
+      "sha256": "46a3ccb00755eaa06c8c4f45f7eb50ecfa6c4ef597e44e958a6833913d77b094"
+    },
+    {
+      "path": "benchmarks/lua-wall/guest/Cargo.lock",
+      "mode": "100644",
+      "bytes": 8708,
+      "sha256": "f2b2e13bec450c4ac3341f8d2862a18090b372be3c5ab3a5742e1f14f5475726"
+    },
+    {
+      "path": "benchmarks/lua-wall/guest/Cargo.toml",
+      "mode": "100644",
+      "bytes": 557,
+      "sha256": "1a118380ed9b2b74c26fec88938ca167937af84514917a486c9e0f3203ca37cf"
+    },
+    {
+      "path": "benchmarks/lua-wall/guest/src/lib.rs",
+      "mode": "100644",
+      "bytes": 11469,
+      "sha256": "e4a08fa1d8d93d84574b752d43eaea225a6cdd70e0fcb8e82ab6ece5a50e2612"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/Cargo.lock",
+      "mode": "100644",
+      "bytes": 8714,
+      "sha256": "d947615485faf6d67a293376774a81ae21522d5fe8a8ac64a46c34246d765d65"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/Cargo.toml",
+      "mode": "100644",
+      "bytes": 731,
+      "sha256": "2be5947c908efc01ba6f0c2a21fa2fac6f6bf6b190b8464d935f23041dc7bcda"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/build.rs",
+      "mode": "100644",
+      "bytes": 1534,
+      "sha256": "ec86b7dde30f4376ac4011658a57128bb5bd7d18587c1c117673a79b85a12e71"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/c/shim.c",
+      "mode": "100644",
+      "bytes": 6315,
+      "sha256": "8daef1b2e086559a1a5231fb43ea49c26e91186104f49818116fe9bac22a5b77"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/c/stubs.inc",
+      "mode": "100644",
+      "bytes": 313,
+      "sha256": "97b77be1e6e484970441045107090b3e14792b716be400286e86ae2ce3681edc"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/scripts/work.lua",
+      "mode": "100644",
+      "bytes": 3851,
+      "sha256": "6b2e971f91fc06e05f3e3e88ca562d14dc8a85a8d53bab1f8fdce9143fcbb399"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/src/bench.rs",
+      "mode": "100644",
+      "bytes": 17537,
+      "sha256": "9f328facbe1d57eb2d4a1632a84397ac85363d7c8f2102c534d8d61260dd44df"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/src/lib.rs",
+      "mode": "100644",
+      "bytes": 518,
+      "sha256": "5a63fb82dc807cd7e11be0df76433dcb4b62f13c344aab7002d703b70714c969"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/src/main.rs",
+      "mode": "100644",
+      "bytes": 402,
+      "sha256": "36b498472c06c062446d2457e55228f1bc94d7255d3c88db5aea755ecca04a1d"
+    },
+    {
+      "path": "benchmarks/lua-wall/host/src/wall.rs",
+      "mode": "100644",
+      "bytes": 12379,
+      "sha256": "7ebe28542754dd8554bf28ca1a8a6ce66c78468f3d45b7627d4eed5720f12853"
+    },
+    {
+      "path": "benchmarks/lua-wall/wire/Cargo.toml",
+      "mode": "100644",
+      "bytes": 188,
+      "sha256": "d46711f5e0cef356ee155581a78e17281f88a2bb577d33786e5308b457694078"
+    },
+    {
+      "path": "benchmarks/lua-wall/wire/src/lib.rs",
+      "mode": "100644",
+      "bytes": 17167,
+      "sha256": "125956839773604fd454f19d710c1a2f1fe3be92f6bd3bc9bafa6af4481237e4"
+    },
+    {
       "path": "benchmarks/lua-wasm-containment/.gitignore",
       "mode": "100644",
       "bytes": 21,
@@ -16965,14 +17061,8 @@
     {
       "path": "src-tauri/src/native_tokenizer.rs",
       "mode": "100644",
-      "bytes": 72996,
-      "sha256": "07ec2748d78e94560b9defe008d284e97c99b62907a98ef7cc9d837406072801"
-    },
-    {
-      "path": "src-tauri/src/native_tokenizer/kept_counts.rs",
-      "mode": "100644",
-      "bytes": 5560,
-      "sha256": "df1d75d43337ecefa02af901cee2d554e7141c37321c790d0305778f4052408c"
+      "bytes": 70152,
+      "sha256": "ca3fc765384ea00be3d8ecad00f24c5e361f4ba0c6354be9de37d5325612edbc"
     },
     {
       "path": "src-tauri/src/network_log.rs",
@@ -18003,8 +18093,8 @@
     {
       "path": "src-tauri/src/platform_tls.rs",
       "mode": "100644",
-      "bytes": 21750,
-      "sha256": "a3cabd434906527dd7088128d8b33c5d3ea880c17f2947681d36f01a3caffd3d"
+      "bytes": 14583,
+      "sha256": "4a6a1a9c3cbbb587af73fc686348b67079a1a380915cacf36e02f49588c14b55"
     },
     {
       "path": "src-tauri/src/portable_backup/capture.rs",

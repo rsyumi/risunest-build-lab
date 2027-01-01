@@ -1,0 +1,26 @@
+[package]
+name = "lua-wall-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "lua_wall_guest"
+crate-type = ["staticlib"]
+
+[dependencies]
+lua-wall-wire = { path = "../wire" }
+risunest-native-lua-experimental = { path = "../../../crates/native-lua-experimental" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+
+[patch.crates-io]
+lua-src = { path = "../../../crates/lua-src-terminal" }
+mlua-sys = { path = "../../../crates/mlua-sys-terminal" }
+mlua = { path = "../../../crates/mlua-terminal" }
+
+[workspace]
