@@ -10,7 +10,7 @@ use futures::{future::LocalBoxFuture, FutureExt};
 use risunest_ir::chat::{MessageRole, Multimodal, MultimodalData, MultimodalKind, PromptMessage};
 use risunest_ir::stage::{HostReply, InlayAnswer, InlayMedia, StageError, SubRequest};
 use risunest_ir::{json, provider::OutputShape, Budget, OwnedVec, Text, Value as Ir};
-use risunest_native_lua_experimental::HostValue;
+use risunest_lua_engine::HostValue;
 use serde_json::Value;
 use std::{borrow::Cow, cell::OnceCell, future::Future, pin::Pin, rc::Rc, task::{Context, Poll}};
 

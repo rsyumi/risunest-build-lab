@@ -4755,6 +4755,7 @@ dependencies = [
  "risunest-formats",
  "risunest-ir",
  "risunest-lorebook",
+ "risunest-lua-engine",
  "risunest-memory",
  "risunest-native-lua-experimental",
  "risunest-network-log",
@@ -4889,6 +4890,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "risunest-lua-engine"
+version = "0.1.0"
+
+[[package]]
 name = "risunest-memory"
 version = "0.1.0"
 dependencies = [
@@ -4903,6 +4908,7 @@ name = "risunest-native-lua-experimental"
 version = "0.1.0"
 dependencies = [
  "mlua",
+ "risunest-lua-engine",
  "serde",
  "serde_json",
 ]

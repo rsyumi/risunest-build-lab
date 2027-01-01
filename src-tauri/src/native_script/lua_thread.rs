@@ -12,7 +12,7 @@ pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
 pub(crate) use super::lua_view::ConversationSnapshot;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaDeadline, LuaTrigger};
 use risunest_ir::{Budget, Value};
-use risunest_native_lua_experimental::{Cancellation, Limits};
+use risunest_lua_engine::{Cancellation, Limits};
 use std::{cell::RefCell, collections::VecDeque, ops::ControlFlow, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{mpsc, Arc, Mutex}, thread::{self, JoinHandle}};
 
@@ -25,7 +25,7 @@ pub(crate) mod memory;
 #[cfg(test)]
 pub(crate) const TEST_NO_OUTPUT_MEMORY: &str = "-- risunestTestNoOutputMemory\n";
 #[cfg(test)]
-pub(super) fn exhausted_budget() -> Arc<dyn risunest_native_lua_experimental::MemoryBudget> {
+pub(super) fn exhausted_budget() -> Arc<dyn risunest_lua_engine::MemoryBudget> {
     memory::Memory::new(0).account()
 }
 
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn shared_lua_memory_evicts_the_oldest_idle_engine_across_pools() {
-        use risunest_native_lua_experimental::MemoryBudget;
+        use risunest_lua_engine::MemoryBudget;
         let memory = memory::Memory::new(32 << 20);
         let pool = || LuaThread::spawn_in(config(), locale::pin, memory.clone()).unwrap();
         let (send, display) = (pool(), pool());
@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn invalid_engine_configuration_is_still_a_host_failure() {
         let mut config = config();
-        config.limits.instructions_per_slice = 0;
+        config.limits.values.depth = 0;
         let thread = LuaThread::spawn(config).unwrap();
         let job = job("function onStart(id) end", LuaDeadline::Listener, &budget());
         let error = response_once(thread.submit(job).ok().unwrap()).expect_err("invalid host limits");
@@ -927,15 +927,22 @@ mod tests {
         use super::super::lua_edit::TEST_UNWIND;
         let budget = budget();
         let thread = LuaThread::spawn(config()).unwrap();
-        let code = format!("count = 0 function onStart(id)
+        let code = format!("count = 0 onStart = async(function(id)
             count = count + 1
             if getChatVar(id, 'boom') == 'yes' then
                 setChatVar(id, 'before', '1')
                 {TEST_UNWIND}()
+                sleep(id, 0):await()
+                setChatVar(id, 'after', 'forbidden')
             end
             return count
-        end");
-        let submit = |panic| response_once(thread.submit(panic_job(&code, panic, &budget)).ok().unwrap());
+        end)");
+        // Waits only with an owner, which the panic never reaches.
+        let (calls, _owner) = mpsc::sync_channel(CALL_QUEUE);
+        let submit = |panic| {
+            let job = LuaJob { calls: Some(calls.clone()), ..panic_job(&code, panic, &budget) };
+            response_once(thread.submit(job).ok().unwrap())
+        };
         assert_eq!([count(submit(false)), count(submit(false))], [1.0, 2.0]);
         panic_prefix(submit(true));
         assert_eq!([count(submit(false)), count(submit(false))], [1.0, 2.0]);

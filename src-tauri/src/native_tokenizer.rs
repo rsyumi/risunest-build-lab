@@ -6,7 +6,10 @@ use risunest_tokenizer::id::TokenizerId;
 use risunest_tokenizer::tiktoken::{DisallowedSpecial, Encoding, Refusal};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{atomic::AtomicBool, Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+
+mod kept_counts;
+use kept_counts::KeptCounts;
 
 const CL100K_FINGERPRINT: &str = "cl100k_base:dqbd-1.0.22:49a4e05dea02c8fafbd50cc4725c4aab8f39386c0afedef118e0dfebc2fe523a:tiktoken-rs-0.12.0:contract-1";
 const O200K_FINGERPRINT: &str = "o200k_base:dqbd-1.0.22:a2c363f80642c0f07d916716b3940ff030121f3b5cef72b2c5bd1d4f64c14fb8:tiktoken-rs-0.12.0:contract-1";
@@ -492,7 +495,7 @@ fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizer
 pub(crate) enum GenerationCounter {
     PluginMissing,
     Tiktoken(Encoding),
-    Model(Arc<OwnedModel>),
+    Model(TokenizerId, Arc<OwnedModel>),
     /// The tokenizer of a Hugging Face repository, which runs in the page.
     Page(Arc<str>),
 }
@@ -544,20 +547,30 @@ impl GenerationCounter {
             TokenizerId::PluginMissing => Ok(Self::PluginMissing),
             TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
             TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
-            id if MODEL_FAMILIES.contains(&id) => models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
+            id if MODEL_FAMILIES.contains(&id) => models.ensure(id).map(|model| Self::Model(id, model)).map_err(|_| "tokenizerModel"),
             _ => unreachable!("a send resolves only the tokenizers that run here"),
         }
     }
 
     pub(crate) fn evaluate(&self, text: &Text, budget: &Budget) -> Result<u32, GenerationCountError> {
-        use GenerationCountError::Tokenizer;
+        static KEPT: LazyLock<KeptCounts> = LazyLock::new(KeptCounts::default);
+        self.evaluate_with(&KEPT, text, budget)
+    }
+
+    fn evaluate_with(&self, kept: &KeptCounts, text: &Text, budget: &Budget) -> Result<u32, GenerationCountError> {
         match self {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
-                let input = tiktoken_input(text);
-                count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
+                let id = match encoding { Encoding::Cl100kBase => TokenizerId::Cl100kBase, Encoding::O200kBase => TokenizerId::O200kBase };
+                kept.get(id, text, || count_tiktoken(*encoding, &tiktoken_input(text))
+                    .map_err(|error| GenerationCountError::Tokenizer(error.code)))
             }
-            Self::Model(model) => model.count_in_pieces(text, budget).map(|count| count as u32).map_err(model_error),
+            Self::Model(id, model) => {
+                // A Stop ends a run over kept counts too.
+                budget.work(text.len_units())?;
+                kept.get(*id, text, || model.count_in_pieces(text, budget).map(|count| count as u32).map_err(model_error))
+            }
+            // The repository can change under its name.
             Self::Page(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
         }
     }
@@ -572,7 +585,7 @@ impl GenerationCounter {
             Self::PluginMissing => Ok(vec![0]),
             Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))
                 .map_err(|refusal| Tokenizer(refused(0, refusal).code)),
-            Self::Model(model) => model.encode(text, budget).map_err(model_error),
+            Self::Model(_, model) => model.encode(text, budget).map_err(model_error),
             Self::Page(model) => page_model::token_ids_blocking(model, text, budget),
         }
     }
@@ -794,6 +807,42 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_send_counts_a_text_once_for_each_tokenizer() {
+        let budget = Budget::new(MODEL_LIMITS, Arc::default()).unwrap();
+        let [text, other] = ["The harbour lamps went out one by one, 비가 내렸다.", "She counted them again until the rain stopped."]
+            .map(|text| Text::from_str(text, &budget).unwrap());
+        let kept = KeptCounts::default();
+        let ids = [TokenizerId::Cl100kBase, TokenizerId::O200kBase, TokenizerId::Claude, TokenizerId::Mistral];
+        let counters = ids.map(|id| generation_counter_from_public_assets(id).unwrap());
+        for _ in 0..2 {
+            for (id, counter) in ids.iter().zip(&counters) {
+                let count = counter.model_ids(&text, &budget).unwrap().len();
+                assert_eq!(counter.evaluate_with(&kept, &text, &budget).unwrap() as usize, count, "{id:?}");
+            }
+        }
+        for (known, id) in (1_000..).zip(ids) { kept.get(id, &other, || Ok::<_, ()>(known)).unwrap(); }
+        for (known, counter) in (1_000..).zip(&counters) { assert_eq!(counter.evaluate_with(&kept, &other, &budget).unwrap(), known); }
+        let stopped = Budget::new(MODEL_LIMITS, Arc::new(AtomicBool::new(true))).unwrap();
+        assert!(matches!(counters[2].evaluate_with(&kept, &other, &stopped), Err(GenerationCountError::Stage(_))));
+    }
+
+    #[tokio::test]
+    async fn the_page_is_asked_for_each_count() {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let model = "synthetic/changing";
+        let _page = page_model::tests::ModelPage::serve(model, move |_| {
+            let ids = vec![1; 1 + asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed)];
+            Some(serde_json::json!({ "value": ids }))
+        });
+        let counts = tokio::task::spawn_blocking(move || {
+            let budget = Budget::new(MODEL_LIMITS, Arc::default()).unwrap();
+            let text = Text::from_str("The harbour lamps went out one by one.", &budget).unwrap();
+            [(); 2].map(|()| GenerationCounter::Page(model.into()).evaluate(&text, &budget).unwrap())
+        }).await.unwrap();
+        assert_eq!(counts, [1, 2]);
+    }
+
     // Token IDs go into a request, so a run past the encoder's bound has none. A count takes the run in pieces; Claude's
     // is the one of TS.
     #[test]
@@ -892,7 +941,7 @@ pub(crate) mod tests {
         for id in [NativeTokenizerId::Mistral, NativeTokenizerId::Llama] { assert!(batch(&models, id).is_ok()); }
         assert!(models.selected(TokenizerId::Claude).is_none());
         check(&counter);
-        let GenerationCounter::Model(model) = &counter else { panic!("Claude model lease required"); };
+        let GenerationCounter::Model(_, model) = &counter else { panic!("Claude model lease required"); };
         let released = Arc::downgrade(model);
         drop(counter);
         assert!(released.upgrade().is_none());
