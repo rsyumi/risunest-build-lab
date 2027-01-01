@@ -1,0 +1,38 @@
+[package]
+name = "lua-wall-host"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "lua_wall_host"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "lua-wall"
+path = "src/main.rs"
+
+[features]
+# Guard pages and a signal handler in place of a check on every memory access.
+guard = []
+# A look at the stop flag at the head of every loop of the guest.
+loops = []
+
+[dependencies]
+lua-wall-wire = { path = "../wire" }
+risunest-native-lua-experimental = { path = "../../../crates/native-lua-experimental" }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[patch.crates-io]
+lua-src = { path = "../../../crates/lua-src-terminal" }
+mlua-sys = { path = "../../../crates/mlua-sys-terminal" }
+mlua = { path = "../../../crates/mlua-terminal" }
+
+[workspace]
