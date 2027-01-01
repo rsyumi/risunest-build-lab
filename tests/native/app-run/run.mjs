@@ -7,6 +7,7 @@ import { AndroidApp } from './android.mjs'
 import { androidGroups } from './androidChecks.mjs'
 import { App } from './app.mjs'
 import { MacApp, SimulatorApp } from './apple/app.mjs'
+import { DeviceApp } from './apple/device/app.mjs'
 import { phone, PhoneSession } from './apple/phone.mjs'
 import { groups as chatGroups, stillSaves } from './checks.mjs'
 import { featureGroups } from './featureChecks.mjs'
@@ -21,17 +22,20 @@ const { values } = parseArgs({ options: {
     apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' }, 'sync-server': { type: 'string' },
 } })
 const DesktopApp = { win32: App, darwin: MacApp, linux: LinuxApp }[process.platform]
-assert.ok(values.apk || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
+// On a real phone the driver runs there itself.
+const PhoneApp = process.platform === 'ios' ? DeviceApp : SimulatorApp
+assert.ok(values.apk || values.device || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
 assert.ok((values.binary || values.apk) && values.output, '--binary=<agent build> or --apk=<agent APK> --serial=<emulator> --avd=<disposable AVD>, --output=<new directory>')
 assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m or linux/bridge.c>')
-// On a simulator the binary is the identifier of the installed app.
+// On a simulator and on a phone the binary is the identifier of the installed app.
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
 const target = values.apk && androidTarget(values)
 const groups = [...chatGroups, ...featureGroups, ...(values['sync-server'] && !target ? syncGroups : [])]
-const available = values.device ? [phone, ...featureGroups] : target ? androidGroups(groups) : groups
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
+// A phone runs the other groups of the desktop only by name, since not each of their checks finds its way on a small screen.
+const available = values.device ? [phone, ...featureGroups, ...wanted ? chatGroups : []] : target ? androidGroups(groups) : groups
 assert.ok(!wanted?.includes('sync') || values['sync-server'], '--sync-server=<build of server/sync> for the group sync')
 const results = []
 
@@ -58,7 +62,7 @@ async function runGroup(route, group) {
     const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
     const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
     const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
-        : values.device ? new SimulatorApp(options) : new DesktopApp(options)
+        : values.device ? new PhoneApp(options) : new DesktopApp(options)
     if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
     const session = new (values.device ? PhoneSession : group.session ?? Session)(app, route)
     if (target) session.narrow = group.display === 'phone'
