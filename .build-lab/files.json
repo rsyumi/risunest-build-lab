@@ -33933,8 +33933,8 @@
     {
       "path": "tests/fixtures/rust-core/lua/promises.expected.json",
       "mode": "100644",
-      "bytes": 55819,
-      "sha256": "92175402f2cff311fca7dcc163d52dc92b07b626892ae616efba6d0683c2e33f"
+      "bytes": 56022,
+      "sha256": "da517ad4a4336e61499ca27f459688f66b00d8f3586071ecc818967b73b5b5d5"
     },
     {
       "path": "tests/fixtures/rust-core/lua/redraws.cases.json",
