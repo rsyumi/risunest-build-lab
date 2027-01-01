@@ -12,7 +12,7 @@ import {
     type RootSelection,
     type RootSelectionResult,
 } from './persistentDataStore'
-import { withPersistentRevisionLease } from './persistentRecordIterator'
+import { acquireCurrentRevisionWithRetry, withPersistentRevisionLease } from './persistentRecordIterator'
 
 // The complete root read stays on `PersistentRevisionReader` and `PersistentDataStore`, passed only
 // where a full result is part of the contract. Everything else takes one of these.
@@ -24,9 +24,8 @@ export type ScopedRevisionReader = Omit<PersistentRevisionReader, 'readRoot'>
 export type ScopedRevisionLease = Omit<PersistentRevisionLease, 'readRoot'>
 
 /** A store without complete reads, whose leases are scoped as well. */
-export type ScopedPersistentDataStore = Omit<PersistentDataStore, 'readRoot' | 'materializeDatabase' | 'acquireRevision' | 'acquireCurrentRevision'> & {
+export type ScopedPersistentDataStore = Omit<PersistentDataStore, 'readRoot' | 'materializeDatabase' | 'acquireRevision'> & {
     acquireRevision(revision: DataRevision): Promise<ScopedRevisionLease>
-    acquireCurrentRevision(): Promise<ScopedRevisionLease>
 }
 
 /** Reads a root selection on the reader's revision. */
@@ -135,16 +134,17 @@ export async function* iterateRootMembers<M extends RootMemberField>(
 }
 
 /**
- * Runs one operation's reads on a lease at the current revision. An aborted operation stops before
- * it reads, and the lease is released on every exit.
+ * Runs one operation's reads on a lease at the current revision. A head that moves before the
+ * lease is taken is retried, an aborted operation stops before it reads, and the lease is released
+ * on every exit.
  */
 export async function readAtCurrentRevision<T>(
-    store: Pick<ScopedPersistentDataStore, 'acquireCurrentRevision'>,
+    store: Pick<ScopedPersistentDataStore, 'acquireRevision' | 'readRevision'>,
     read: (reader: ScopedRevisionLease) => Promise<T>,
     signal?: AbortSignal,
 ): Promise<T> {
     signal?.throwIfAborted()
-    const lease = await store.acquireCurrentRevision()
+    const lease = await acquireCurrentRevisionWithRetry((revision) => store.acquireRevision(revision), () => store.readRevision())
     return withPersistentRevisionLease(lease, async (reader) => {
         signal?.throwIfAborted()
         const result = await read(reader)

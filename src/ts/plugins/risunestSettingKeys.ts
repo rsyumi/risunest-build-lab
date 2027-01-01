@@ -320,12 +320,6 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     risunestChatEditPopup: 'boolean',
     risunestScrollNavigation: 'boolean',
     risunestSyncStatusUi: 'boolean',
-    risunestMcpChat: 'boolean',
-    risunestMcpEmotion: 'boolean',
-    risunestMcpMemory: 'boolean',
-    risunestMcpScript: 'boolean',
-    risunestMcpSuggestion: 'boolean',
-    risunestMcpTranslation: 'boolean',
     colorScheme: 'object',
     hypaV3Settings: 'object',
 }

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { handleRootBack, modalNavigation } from 'src/ts/ui/modalNavigation'
@@ -9,11 +9,7 @@ import { alertStore } from 'src/ts/stores.svelte'
 const branchMocks = vi.hoisted(() => ({
     getChatBranches: vi.fn(),
 }))
-const platform = vi.hoisted(() => ({ current: { runtime: 'web', os: 'windows' } as import('src/ts/platform.testSupport').PlatformShape }))
-const networkLog = vi.hoisted(() => vi.fn())
-const invoke = vi.hoisted(() => vi.fn())
 
-vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke }))
 vi.mock('src/ts/gui/branches', () => branchMocks)
 vi.mock('src/ts/stores.svelte', async () => (await import('./AlertComp.testSupport')).storesModule())
 vi.mock('../../ts/alert', async () => (await import('./AlertComp.testSupport')).alertModule())
@@ -29,8 +25,7 @@ vi.mock('src/ts/globalApi.svelte', () => ({
 vi.mock('src/ts/tokenizer', async () => (await import('./AlertComp.testSupport')).tokenizerModule())
 vi.mock('src/ts/gui/colorscheme', async () => (await import('./AlertComp.testSupport')).colorschemeModule())
 vi.mock('../../ts/sourcemap', async () => (await import('./AlertComp.testSupport')).sourcemapModule())
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => platform.current))
-vi.mock('../Setting/Pages/RisuNestNetworkLog.svelte', () => ({ default: networkLog }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
 vi.mock('src/ts/storage/officialAccountMessage', async () => (await import('./AlertComp.testSupport')).officialAccountMessageModule())
 vi.mock('@lucide/svelte', async () => (await import('./AlertComp.testSupport')).lucideModule())
 vi.mock('../SideBars/BarIcon.svelte', async () => (await import('./AlertComp.testSupport')).componentModule())
@@ -43,7 +38,6 @@ vi.mock('./Help.svelte', async () => (await import('./AlertComp.testSupport')).c
 
 import { language } from 'src/lang'
 import { alertGenerationInfoStore } from '../../ts/alert'
-import { tokenize } from 'src/ts/tokenizer'
 import AlertComp from './AlertComp.svelte'
 import versionData from '../../../version.json'
 import { appVer } from 'src/ts/appVersion'
@@ -127,22 +121,6 @@ describe('AlertComp branch view', () => {
         expect(report).toContain('\n\nSynthetic string failure')
         target.querySelector<HTMLButtonElement>('.stack-trace-copy')!.click()
         await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(report))
-    })
-
-    it('keeps the details of an error open while its dialog gains text, and closed in another dialog', async () => {
-        const dialog = {}
-        alertStore.set({ type: 'error', msg: 'Synthetic first error', dialog })
-        const target = document.createElement('div')
-        document.body.append(target)
-        mounted = mount(AlertComp, { target })
-        await tick()
-        ;[...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.showErrorDetails))!.click()
-        alertStore.set({ type: 'error', msg: 'Synthetic first error\n\nSynthetic second error', dialog })
-        await tick()
-        expect(target.querySelector('pre.stack-trace')!.textContent).toContain('Synthetic second error')
-        alertStore.set({ type: 'error', msg: 'Synthetic other error', dialog: {} })
-        await tick()
-        expect(target.querySelector('pre.stack-trace')).toBeNull()
     })
 
     afterEach(async () => {
@@ -312,32 +290,7 @@ describe('AlertComp branch view', () => {
         expect(target.textContent).toContain('message-a')
         expect(target.textContent).toContain('speaker-a')
         // The token row counts the detached message, and the tokenizer stand-in counts characters.
-        const shown = () => target.textContent?.replace(/\s+/g, ' ')
-        expect(shown()).toContain(`${message.length} ${language.tokens}`)
-
-        vi.mocked(tokenize).mockRejectedValueOnce(new Error('unreadable'))
-        alertGenerationInfoStore.update(info => ({ ...info!, message: { ...info!.message, data: 'a text the tokenizer cannot read' } }))
-        await vi.waitFor(() => expect(shown()).toContain(language.error))
-    })
-
-    it('shows the network log as the request log of the app', async () => {
-        const target = document.createElement('div')
-        document.body.appendChild(target)
-        alertStore.set({ type: 'requestlogs', msg: '' })
-        mounted = mount(AlertComp, { target })
-        await tick()
-        expect(target.textContent).toContain(language.noRequestLogs)
-        expect(networkLog).not.toHaveBeenCalled()
-
-        await unmount(mounted)
-        platform.current = { runtime: 'tauri', os: 'windows' }
-        try {
-            mounted = mount(AlertComp, { target })
-            await vi.waitFor(() => expect(networkLog).toHaveBeenCalledOnce())
-            expect(target.textContent).not.toContain(language.noRequestLogs)
-        } finally {
-            platform.current = { runtime: 'web', os: 'windows' }
-        }
+        expect(target.textContent?.replace(/\s+/g, ' ')).toContain(`${message.length} ${language.tokens}`)
     })
 
     it('shows registered and actual model names, timing explanations and only saved prompt details', async () => {
@@ -442,51 +395,6 @@ describe('AlertComp branch view', () => {
         await tick()
         expect(target.textContent).toContain('broken-body')
         expect(target.textContent).not.toContain('rules')
-    })
-
-    it('shows in the app what the app and its plugins sent for the message, the request of the answer first', async () => {
-        const { rememberRequestBody } = await import('src/ts/network/generationRequests')
-        const t = language.dialogs.inspector
-        const body = (text: string) => JSON.stringify({ messages: [{ role: 'user', content: text }] })
-        let generationId = crypto.randomUUID()
-        rememberRequestBody(generationId, body('from the plugin'))
-        platform.current = { runtime: 'tauri', os: 'windows' }
-        onTestFinished(() => { platform.current = { runtime: 'web', os: 'windows' } })
-        const target = document.createElement('div')
-        document.body.appendChild(target)
-        const open = async (pluginProvider?: { name: string, plugin: string, reportsRequests: boolean }) => {
-            alertGenerationInfoStore.set({ idx: 8, genInfo: { generationId, pluginProvider }, message: { role: 'char', data: 'reply' } })
-            alertStore.set({ type: 'requestdata', msg: generationId })
-            mounted = mount(AlertComp, { target })
-            await tick()
-            ;[...target.querySelectorAll('button')].find(button => button.textContent?.trim() === t.open)!.click()
-            await tick()
-        }
-        const response = deferred<unknown>()
-        invoke.mockReturnValueOnce(response.promise)
-        await open()
-        expect(target.textContent).toContain(language.loading)
-        response.resolve([{ body: body('from the app'), truncated: false, url: 'https://example.invalid/chat', response: 'app-response' }])
-        await vi.waitFor(() => expect(target.querySelector('article')?.textContent).toContain('from the app'))
-        expect(invoke).toHaveBeenCalledWith('native_generation_requests', { generationId })
-        expect(target.textContent).toContain('https://example.invalid/chat')
-        expect(target.querySelectorAll(`select[aria-label="${t.request}"] option`)).toHaveLength(2)
-        await unmount(mounted!)
-
-        invoke.mockResolvedValueOnce([{ body: body('from the app'), truncated: false, url: '', response: '' }])
-        await open({ name: 'Shown model', plugin: 'Synthetic plugin', reportsRequests: true })
-        await vi.waitFor(() => expect(target.querySelector('article')?.textContent).toContain('from the plugin'))
-        await unmount(mounted!)
-
-        invoke.mockRejectedValueOnce(new Error('synthetic'))
-        await open()
-        await vi.waitFor(() => expect(target.querySelector('article')?.textContent).toContain('from the plugin'))
-        await unmount(mounted!)
-
-        generationId = crypto.randomUUID()
-        invoke.mockRejectedValueOnce(new Error('synthetic'))
-        await open()
-        await vi.waitFor(() => expect(target.textContent).toContain(language.error))
     })
 
     it('lists the sources of the input tokens when their row is pressed', async () => {

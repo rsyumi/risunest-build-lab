@@ -51,23 +51,16 @@
         LiveChatParserProjection,
         LiveChatParserProjectionResolver,
         LiveChatParserConversationStartRequest,
-        PreparedDisplaySource,
     } from 'src/ts/selectedConversationLiveParserProjection'
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
     import { isDesktopWebKit, isIOS } from 'src/ts/platform'
-    import { supersededReason } from 'src/ts/abortSignals'
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
-    import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax'
-    import { routesDisplayNatively } from 'src/ts/parser/nativeDisplayRouting'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
-    import { registerDisplayRow, type DisplayRowReads } from 'src/ts/process/scriptVariableReads'
-    import { acknowledgeNativeLiveReply, getNativeLiveReply, isStreamedReply, placeNativeLiveReply, watchNativeLiveReplyTarget } from 'src/ts/process/nativeLiveReply.svelte'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
     import { language } from 'src/lang'
     import {
         discardEditorDraft,
         discardEditorDraftsExcept,
-        editorDraftMatches,
         keepEditorDraft,
         pendingEditorDrafts,
         takeEditorDraft,
@@ -78,8 +71,7 @@
     import isEqual from 'lodash/isEqual'
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
-    import { ChatParserHistoryProjectionStaleError } from 'src/ts/chatParserHistoryProjection'
-    import { finishContentMeasurement, hasSkippedAutoContent, measureAutoContent } from 'src/ts/chatContentVisibility'
+    import { hasSkippedAutoContent } from 'src/ts/chatContentVisibility'
 
     let {
         messages,
@@ -136,7 +128,6 @@
     type ChatInstance = {
         updateCandidatePosition?: (page: number, total: number) => void
         hasStreamingPreview?: () => boolean
-        chosenTranslation?: () => boolean | undefined
         updatePresentation?: (state: ChatPresentationRefresh) => void
         refreshMessageDisplay?: (state: ChatDisplayRefresh) => void
         hasActiveEditor?: () => boolean
@@ -162,13 +153,8 @@
     }
 
     let chatBody: HTMLDivElement
-    /** The rows stored behind the place of a live reply. */
-    let chatTail: HTMLDivElement
-    const rowContainers = () => [chatTail, chatBody]
     let renderKeys = new Set<string>()
     let mountInstances = new Map<string, ChatInstance>()
-    /** Lets go of the projection that a row was mounted with. Its props would hold it as long as the row lives. */
-    const releaseMountProjection = new WeakMap<ChatInstance, () => void>()
     /** The message that a row belongs to. What was opened, translated or typed in the row is of this message. */
     const mountedMessages = new WeakMap<ChatInstance, { id: string | undefined; text: string; position: string | undefined }>()
     let mountedElements = new Map<string, HTMLElement>()
@@ -201,7 +187,6 @@
         readonly renderSignature: ChatRenderSignature
         projection: LiveChatParserProjection | null
         preparationPending: boolean
-        pendingReads?: DisplayRowReads
         displayStarted: boolean
         needsRemount: boolean
         preserveMountedRuntime: boolean
@@ -228,8 +213,7 @@
         readonly resolve: (mounted: boolean) => void
     }
     let pendingRowMounts = new Map<string, PendingRowMount>()
-    type RowPreparation = RowParserProjectionState | PendingRowMount
-    const activeRowPreparations = new Map<string, RowPreparation>()
+    const activeRowPreparations = new Map<string, object>()
     let rowMountWaiters = new Map<string, Set<RowMountWaiter>>()
     let mountQueueOrder = 0
     let mountQueueGeneration = 0
@@ -246,7 +230,6 @@
     let parserProjectionLoadFailed = $state(false)
     let historyRowsLoadFailed = $state(false)
     let latestPairLoadFailed = $state(false)
-    let loadFailuresVersion: string | undefined
     let initialLatestFollow = false
     let initialLatestMessageCount: number | null = null
     /** The last message that the list knows of. Its row can still wait to be drawn. */
@@ -255,8 +238,6 @@
     let userScrollIntentAt = Number.NEGATIVE_INFINITY
     /** When the reader last moved the list. A turn of the wheel or a key moves it on for a moment. */
     let readerScrollAt = Number.NEGATIVE_INFINITY
-    /** When the reader last scrolled towards the end of the list. */
-    let readerReturnAt = Number.NEGATIVE_INFINITY
     const READER_SCROLL_REST_MS = 200
     let scrollPointerHeld = false
     // A mouse that goes up from where its button was pressed scrolls the list without a wheel: it draws a selection, or
@@ -291,7 +272,6 @@
     let wheelAnimated = false
     // The last touch move on the chat, until other input takes over.
     let lastTouchAt = Number.NEGATIVE_INFINITY
-    let replacedPositions: { top: number, at: number }[] = []
     const heldRowReleases = new Set<string>()
     let scrollShiftWatch: {
         key: string
@@ -304,7 +284,6 @@
     // steps of a slow turn, WebKit would lose a part of the next one.
     const WHEEL_REST_MS = 400
     const PLACE_ANSWER_MS = 150
-    const LIVE_ROW_KEY = 'live-reply:'
     let wheelRestTimer: ReturnType<typeof setTimeout> | null = null
     let askedPlace: { top: number; step: number } | null = null
     let lastWheelStep = 0
@@ -318,7 +297,6 @@
     let pendingSourceHandoffAnchor: ChatViewportAnchor | null = null
     let pendingMissingRowsAnchor: ChatViewportAnchor | null = null
     let renderedConversationIdentity: string | null = null
-    let renderedSourceToken: string | undefined
     const renderedMessageIds = new Map<string, string | undefined>()
     let renderedStartOffset = 0
     let renderedOwnerId: string | null = null
@@ -352,8 +330,6 @@
     let placeEnd: { generation: number; offset: number } | null = null
     /** Whether the reader's last scroll or jump led to the end. A list that became too short is at its end without that. */
     let cameToEnd = false
-    /** The `positionGeneration` in which the list was at its end when a last message came that is not read yet. */
-    let unreadEndAt = -1
     let scheduledReconcileFrame: number | null = null
     const animationFrames = new Set<number>()
     const layoutFrameResolvers = new Map<number, () => void>()
@@ -398,220 +374,6 @@
         triggerscript: simpleChar.triggerscript,
     } : null)
     let parserCharacterStamp = $derived(createChatParserDependencyStamp(parserCharacter))
-    const currentChatId = $derived(currentCharacter?.chats?.[currentCharacter.chatPage]?.id)
-    const liveReply = $derived(getNativeLiveReply(currentCharacter?.chaId, currentChatId))
-    const liveReplyId = $derived(liveReply && liveReply.sequence !== '0' ? liveReply.messageId : undefined)
-    const liveSourceSnapshot = $derived.by(() => {
-        if (!liveReplyId) return null
-        void sourceUpdateRevision
-        return viewportSource?.snapshot() ?? null
-    })
-    // A viewport cache fill publishes another snapshot without changing the live row's parser inputs.
-    const liveSourceVersion = $derived(liveSourceSnapshot?.version)
-    const liveHistoryVersion = $derived(liveSourceSnapshot?.historyVersion)
-    const liveStoredCount = $derived(liveSourceSnapshot?.totalMessages ?? messages?.length ?? 0)
-    const continuedId = $derived(liveReply?.continuedMessageId)
-    const liveTailId = $derived((liveSourceSnapshot ? liveSourceSnapshot.rowAt(liveStoredCount - 1)?.message : messages?.at(-1))?.chatId)
-    /** A plugin or a button can store rows behind the reply, and change the ones before it. */
-    const liveReplyIndex = $derived.by(() => {
-        if (!liveReply || !liveReplyId) return liveStoredCount
-        const place = continuedId === undefined ? placeNativeLiveReply(liveReply, { after: liveTailId, index: liveStoredCount }) : undefined
-        const id = place ? place.after : continuedId
-        const index = id === undefined ? -1 : id === liveTailId ? liveStoredCount - 1
-            : !liveSourceSnapshot ? messages?.findLastIndex((message) => message.chatId === id) ?? -1
-            : (viewportSource?.captureResidentRows?.() ?? []).reduce((last, { absoluteIndex, message }) =>
-                message.chatId === id ? Math.max(last, absoluteIndex) : last, -1)
-        if (!place) return index
-        return index < 0 ? Math.min(place.index, liveStoredCount) : index + 1
-    })
-    const visibleLiveReplyId = $derived.by(() => {
-        if (!liveReplyId || continuedId !== undefined) return undefined
-        const stored = liveSourceSnapshot
-            ? liveTailId === liveReplyId ||
-                viewportSource?.captureResidentRows?.().some(({ message }) => message.chatId === liveReplyId)
-            : messages?.some((message) => message.chatId === liveReplyId)
-        return stored ? undefined : liveReplyId
-    })
-    const continuedTail = $derived.by(() => {
-        if (!liveReplyId || continuedId !== liveReplyId || liveReplyIndex < 0) return undefined
-        return liveSourceSnapshot ? liveSourceSnapshot.rowAt(liveReplyIndex)?.message : messages?.[liveReplyIndex]
-    })
-    const continuedTailId = $derived(continuedTail?.chatId)
-    const liveMessage = $derived.by((): Message | undefined => {
-        if (!liveReplyId || !liveReply) return undefined
-        if (continuedId !== undefined) {
-            if (continuedTailId !== continuedId) return undefined
-            // An overlapping cache fill can replace the same stored row with a fresh object.
-            void liveSourceVersion
-            void liveHistoryVersion
-            void liveReplyIndex
-            const tail = viewportSource ? untrack(() => continuedTail) : continuedTail
-            return tail ? { ...tail, data: liveReply.text } : undefined
-        }
-        return visibleLiveReplyId ? {
-            role: 'char',
-            data: liveReply.text,
-            chatId: liveReply.messageId,
-            saying: liveReply.characterId,
-            time: liveReply.time,
-            generationInfo: liveReply.generationInfo,
-        } : undefined
-    })
-    let liveReplyElement: HTMLDivElement | undefined = $state()
-    let liveParserRetry = $state(0)
-    interface LiveDisplay {
-        message: Message
-        index: number
-        reply: NonNullable<typeof liveReply>
-        ticket: NonNullable<typeof liveReply>['ticket']
-        /** The custom HTML around a reply that is shown as delivered. `sequence` is set when it shows that part itself. */
-        layout?: { prepared: PreparedDisplaySource; inputs: object; sequence?: string }
-        projection?: BoundedLiveChatParserProjection
-        signal?: AbortSignal
-        settled: () => void
-    }
-    let liveDisplay = $state.raw<LiveDisplay>()
-    let liveCover: { stored: HTMLElement; live: HTMLElement; instance?: ChatInstance } | null = null
-    const livePerformanceMode = $derived((liveReply ?? liveDisplay?.reply)?.mode ?? 'off')
-    const liveDeferDisplay = $derived((liveReply ?? liveDisplay?.reply)?.deferDisplay ?? false)
-    /** The custom chat HTML, where only the app core reads its CBS. */
-    const nativeLayoutSource = $derived(DBState.db.theme === 'customHTML' && hasCbsSyntax(DBState.db.guiHTML ?? '') &&
-        routesDisplayNatively(DBState.db.guiHTML) ? DBState.db.guiHTML : '')
-    const liveTicket = $derived(liveReply?.ticket)
-    /** A script that ran beside the reply can have its row drawn again. */
-    const liveRowReloads = $derived($ReloadChatPointer[liveReplyIndex] ?? 0)
-    /** Another object when anything but the reply changed that the custom HTML around it can show. */
-    const liveLayoutInputs = $derived.by(() => {
-        if (!liveDeferDisplay || !liveReplyId || liveReplyIndex < 0 || !nativeLayoutSource || !parserProjectionResolver?.resolveTransientTail) return undefined
-        void liveTicket
-        void liveStoredCount
-        void viewportSource
-        void viewportNavigationGeneration
-        void liveSourceVersion
-        void liveHistoryVersion
-        void $ReloadGUIPointer
-        void liveRowReloads
-        void liveParserRetry
-        void parserCharacterStamp
-        void currentUsername
-        return {}
-    })
-    const liveLayoutIndex = $derived(liveLayoutInputs ? liveReplyIndex : -1)
-    let liveLayoutRow: DisplayRowReads | undefined
-    const replacementId = $derived(continuedId !== undefined && liveMessage && liveDisplay?.ticket === liveReply?.ticket
-        && liveDisplay?.message.chatId === continuedId && liveDisplay.index === liveReplyIndex ? continuedId : undefined)
-    /** The last frame of a finished reply, shown until its stored row can be drawn in its place. */
-    const heldLiveDisplay = $derived.by(() => {
-        if (!liveDisplay || visibleLiveReplyId !== undefined || replacementId !== undefined ||
-            liveDisplay.reply.characterId !== currentCharacter?.chaId || liveDisplay.reply.conversationId !== currentChatId) return undefined
-        void sourceUpdateRevision
-        const snapshot = viewportSource?.snapshot()
-        const tail = snapshot ? snapshot.rowAt(snapshot.totalMessages - 1)?.message : messages?.at(-1)
-        // A windowed list can count the stored row before it loads it.
-        return (tail ? tail.chatId === liveDisplay.message.chatId : snapshot?.totalMessages) ? liveDisplay : undefined
-    })
-    const liveRowDisplay = $derived(visibleLiveReplyId !== undefined
-        ? liveDisplay?.message.chatId === visibleLiveReplyId ? liveDisplay : undefined
-        : heldLiveDisplay?.reply.continuedMessageId === undefined ? heldLiveDisplay : undefined)
-
-    $effect(() => watchNativeLiveReplyTarget(currentCharacter?.chaId, currentChatId))
-
-    // Script variable changes reach the row of the reply when the custom HTML around it read them.
-    $effect(() => {
-        const index = liveLayoutIndex
-        if (index < 0) return
-        const row = registerDisplayRow(() => index)
-        liveLayoutRow = row
-        return () => row.dispose()
-    })
-
-    $effect(() => {
-        const reply = liveReply
-        const message = liveMessage
-        if (!reply || reply.sequence === '0') {
-            if (!untrack(() => heldLiveDisplay)) liveDisplay = undefined
-            return
-        }
-        const settled = () => acknowledgeNativeLiveReply(reply.characterId, reply.conversationId, reply.ticket, reply.sequence)
-        if (!message) {
-            if (!untrack(() => heldLiveDisplay)) liveDisplay = undefined
-            settled()
-            return
-        }
-        const index = liveReplyIndex
-        const ticket = reply.ticket
-        void $ReloadGUIPointer
-        void viewportSource
-        void viewportNavigationGeneration
-        void liveSourceVersion
-        void liveHistoryVersion
-        void liveParserRetry
-        void liveRowReloads
-        void nativeLayoutSource
-        const resolver = parserProjectionResolver
-        const deferred = liveDeferDisplay
-        const layoutInputs = liveLayoutInputs
-        const shown = untrack(() => liveDisplay)
-        const shownLayout = shown?.message.chatId === message.chatId ? shown.layout : undefined
-        const showDelivered = (layout = shownLayout) => { liveDisplay = { message, index, reply, ticket, layout, settled } }
-        const layoutHolds = !layoutInputs || shownLayout?.inputs === layoutInputs && (shownLayout.sequence ?? reply.sequence) === reply.sequence
-        if (!resolver?.resolveTransientTail || index < 0 || deferred && layoutHolds) {
-            showDelivered()
-            return
-        }
-        const controller = new AbortController()
-        const replaceTail = continuedId !== undefined
-        const totalMessages = replaceTail ? liveStoredCount : liveStoredCount + 1
-        void resolver.resolveTransientTail({
-            message,
-            storedTotalMessages: liveStoredCount,
-            index,
-            replaceTail,
-            signal: controller.signal,
-            onStale: () => { if (!controller.signal.aborted) liveParserRetry += 1 },
-        }).then(async (tail) => {
-            const { signal } = controller
-            if (signal.aborted) return
-            const source = tail.messages[tail.projectedChatID]
-            if (tail.characterId !== reply.characterId || tail.conversationId !== reply.conversationId ||
-                tail.chatID !== index || tail.totalMessages !== totalMessages || !tail.context.transientReply ||
-                !source || source.role !== message.role || source.chatId !== reply.messageId || source.data !== reply.text) {
-                throw new ChatParserHistoryProjectionStaleError()
-            }
-            if (deferred) {
-                const prepared = tail.preparedLayout
-                if (prepared) liveLayoutRow?.track('layout', prepared.reads)
-                showDelivered(prepared && !prepared.failed
-                    ? { prepared, inputs: layoutInputs!, ...(tail.layoutReadsReply?.() && { sequence: reply.sequence }) } : undefined)
-                return
-            }
-            // Only a reply at the end is read from its delivery.
-            const projection = tail.followedReply ? tail : {
-                ...tail,
-                liveDelivery: { ticket, sequence: reply.sequence, ...(replaceTail && { replaceTail: true as const }) },
-            }
-            // Resolve once, before the body selects a translation key. History keeps the delivered source.
-            let prepared: string | undefined = message.data
-            if (hasCbsSyntax(message.data)) {
-                const { prepareNativeLiveDisplay } = await import('src/ts/parser/parser.svelte')
-                if (signal.aborted) return
-                prepared = (await prepareNativeLiveDisplay(projection, signal))?.text
-            }
-            if (!signal.aborted) liveDisplay = {
-                message, index, reply, ticket, projection: { ...projection, parsedSource: prepared }, signal,
-                settled: () => { if (!signal.aborted) settled() },
-            }
-        }).catch((error) => {
-            if (controller.signal.aborted) return
-            if (!(error instanceof ChatParserHistoryProjectionStaleError) &&
-                !(error instanceof DOMException && error.name === 'AbortError')) {
-                console.warn('Unable to prepare native live reply display', error)
-            }
-            if (deferred) showDelivered()
-            else settled()
-        })
-        return () => controller.abort(supersededReason)
-    })
 
     $effect(() => {
         const characterImageSource = currentCharacter.image
@@ -740,7 +502,6 @@
 
     function resetViewport(scope: string, resetScroll: boolean): void {
         if (resetScroll) retainScreenAnchor()
-        renderedSourceToken = undefined
         renderedMessageIds.clear()
         lastMessageId = undefined
         if (activeScope !== null) {
@@ -832,11 +593,6 @@
             const indexHintText = mountedElements.get(key)?.dataset.chatViewportIndex
             const indexHint = indexHintText === undefined ? undefined : Number(indexHintText)
             for (const reason of reasons) pins.push({ key, reason, indexHint })
-            if (sourceSnapshot && sourceSnapshot.sourceToken === renderedSourceToken &&
-                reasons.has('editor') && hasActiveEditor(key) && sourceSnapshot.indexOfKey(key as ConversationViewportKey) < 0) {
-                const nextKey = sourceSnapshot.keyAt(Number(mountedElements.get(key)?.dataset.chatIndex))
-                if (nextKey !== undefined && nextKey !== key) pins.push({ key: nextKey, reason: 'editor', indexHint })
-            }
         }
         const totalMessages = currentMessageCount(sourceSnapshot)
         const pair = sourceSnapshot ? latestPairIndices : []
@@ -858,7 +614,7 @@
         const streamingKey = totalMessages > 0
             ? currentMessageKey(totalMessages - 1, sourceSnapshot)
             : undefined
-        if ((currentChat?.isStreaming || continuedId !== undefined) && streamingKey !== undefined) {
+        if (currentChat?.isStreaming && streamingKey !== undefined) {
             pins.push({
                 key: streamingKey,
                 reason: 'streaming',
@@ -888,8 +644,9 @@
             queueProjectionReconcile()
         }).catch((error) => {
             if (destroyed || source !== activeViewportSource || latestPairLookup !== lookup || latestPairController.signal.aborted) return
-            // A change of the conversation ended this lookup, whether or not it moved the version.
-            if (error instanceof DOMException && error.name === 'AbortError') {
+            const current = source.snapshot()
+            if (error instanceof DOMException && error.name === 'AbortError' &&
+                (current.version !== snapshot.version || current.storeRevision !== snapshot.storeRevision)) {
                 latestPairLookup = null
                 queueProjectionReconcile()
                 return
@@ -948,7 +705,7 @@
                 })
             }
         }
-        if ((currentChat?.isStreaming || continuedId !== undefined) && sourceSnapshot.totalMessages > 0) {
+        if (currentChat?.isStreaming && sourceSnapshot.totalMessages > 0) {
             const absoluteIndex = sourceSnapshot.totalMessages - 1
             desired.set(`streaming:${absoluteIndex}:${absoluteIndex + 1}`, {
                 startIndex: absoluteIndex,
@@ -1032,17 +789,6 @@
         }
     }
 
-    // A failed read belongs to the rows that it asked for. The rows of a newer version are read again.
-    function dropOldLoadFailures(sourceSnapshot: ConversationViewportSnapshot | null): void {
-        if (!sourceSnapshot) return
-        const version = `${sourceSnapshot.sourceToken}:${sourceSnapshot.version}`
-        if (version === loadFailuresVersion) return
-        loadFailuresVersion = version
-        initialRowsLoadFailed = false
-        historyRowsLoadFailed = false
-        latestPairLoadFailed = false
-    }
-
     function retryInitialSourceRows(): void {
         if (!activeViewportSource) return
         initialRowsLoadFailed = false
@@ -1073,7 +819,7 @@
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null
-        const previousAnchor = storedAnchor(readingAnchor())
+        const previousAnchor = readingAnchor()
         const preserveHandoff = (
             source !== null &&
             activeViewportSource !== null &&
@@ -1194,88 +940,22 @@
         activateViewportSource(viewportSource)
     })
 
-    /** Takes the finished live row out of the row records, so its stored row can be prepared behind it. */
-    function detachLiveRow(): { live: HTMLElement; instance?: ChatInstance } | null {
-        if (liveReplyElement) return { live: liveReplyElement }
-        for (const [key, live] of mountedElements) {
-            if (live.dataset.nativeLiveReply === undefined) continue
-            const instance = mountInstances.get(key)
-            mountInstances.delete(key)
-            mountedElements.delete(key)
-            resizeObserver?.unobserve(live)
-            removeMountedRow(key)
-            return { live, instance }
-        }
-        return null
-    }
-
-    /**
-     * Puts the stored row in the place of the live row that stood in for it. The stored row can tell more above its
-     * text, for example that the reply was cut off. A reader inside the reply keeps the text.
-     */
-    function releaseLiveRow(place = viewportAnchor): void {
-        const cover = liveCover
-        const liveText = cover && textTop(cover.live)
-        liveCover = null
-        if (untrack(() => visibleLiveReplyId ?? replacementId) === undefined) liveDisplay = undefined
-        if (!cover) return
-        cover.stored.style.removeProperty('display')
-        cover.live.remove()
-        if (cover.instance) unmount(cover.instance)
-        const storedText = textTop(cover.stored)
-        if (liveText === null || storedText === null) return
-        for (const kept of new Set([place, viewportAnchor])) {
-            if (kept && kept.relativeOffset < 0 && mountedElements.get(kept.key) === cover.stored) kept.relativeOffset += liveText - storedText
-        }
-    }
-
-    /** How far the text of a message is below the top of its row. */
-    function textTop(row: HTMLElement): number | null {
-        const text = row.querySelector('.chattext')
-        return text && text.getBoundingClientRect().top - row.getBoundingClientRect().top
-    }
-
-    function liveRowElement(): HTMLElement | null {
-        if (liveCover) return liveCover.live
-        return untrack(() => liveRowDisplay ? liveReplyElement : undefined) ??
-            [...mountedElements.values()].find((element) => element.dataset.nativeLiveReply !== undefined) ?? null
-    }
-
-    /** The row of a reply that is not stored yet, by its message. */
-    function liveRow(): { key: string; index: number; element: HTMLElement } | null {
-        const display = untrack(() => liveRowDisplay)
-        return display && liveReplyElement
-            ? { key: LIVE_ROW_KEY + display.message.chatId, index: display.index + renderedStartOffset, element: liveReplyElement } : null
-    }
-
-    /** The message of a row that is, or was, on the page. */
-    function messageIdOf(key: string): string | undefined {
-        return key.startsWith(LIVE_ROW_KEY) ? key.slice(LIVE_ROW_KEY.length) : renderedMessageIds.get(key)
-    }
-
-    /**
-     * Whether the reader is at the end of a reply that is still written, and goes along with it. A list that became too
-     * short for the reader's place is at its end without that.
-     */
-    function goesAlong(): boolean {
-        return cameToEnd && !initialLatestFollow && !heldPlace && !currentPendingJump() && !!liveRowElement() && scrollPosition() > -1
-    }
-
     function captureDomAnchor(): ChatViewportAnchor | null {
         if (!scrollContainer) return viewportAnchor
         const containerRect = scrollContainer.getBoundingClientRect()
         if (containerRect.height <= 0) return viewportAnchor
         let closest: { key: string; index: number; offset: number; distance: number } | null = null
         let pending: typeof closest = null
-        const live = liveCover ? null : liveRow()
-        const rows = [...mountedElements].map(([key, element]) => ({ key, index: Number(element.dataset.chatViewportIndex), element }))
-        for (const { key, index, element } of live ? [...rows, live] : rows) {
-            if (!element.isConnected || Number.isNaN(index)) continue
-            const rect = placedRect(element)
+        for (const [key, element] of mountedElements) {
+            if (!element.isConnected) continue
+            const indexText = element.dataset.chatViewportIndex
+            if (indexText === undefined) continue
+            const index = Number(indexText)
+            const rect = element.getBoundingClientRect()
             if (rect.bottom <= rect.top || rect.bottom <= containerRect.top || rect.top >= containerRect.bottom) continue
             const offset = rect.top - containerRect.top
             const distance = Math.abs(offset)
-            if (element.dataset.chatHeightPending === 'true' && element !== liveCover?.stored) {
+            if (element.dataset.chatHeightPending === 'true') {
                 if (!pending || distance < pending.distance) pending = { key, index, offset, distance }
             } else if (!closest || distance < closest.distance) closest = { key, index, offset, distance }
         }
@@ -1388,7 +1068,7 @@
         if (!hasMountedUsableRow) return true
         const containerRect = scrollContainer?.getBoundingClientRect()
         return !!containerRect && [...mountedElements].some(([key, element]) => element.dataset.chatHeightPending === 'true' &&
-            !rowParserProjections.get(key)?.failed && !isOutsideViewport(placedRect(element), containerRect))
+            !rowParserProjections.get(key)?.failed && !isOutsideViewport(element.getBoundingClientRect(), containerRect))
     }
 
     /** Whether the browser moved the list for new heights, to keep a row that it chose in place, and not the reader. */
@@ -1431,7 +1111,7 @@
     }
 
     function messagesEnd(): number {
-        return chatTail.getBoundingClientRect().bottom - (scrollContainer?.getBoundingClientRect().top ?? 0)
+        return chatBody.getBoundingClientRect().bottom - (scrollContainer?.getBoundingClientRect().top ?? 0)
     }
 
     function notePlaceEnd(): void {
@@ -1447,7 +1127,7 @@
 
     /** The place after the keyboard or a higher input moved the end of the list. A message to come still starts on the screen. */
     function movedWithEnd(place: ChatViewportAnchor, from: number): ChatViewportAnchor {
-        const row = drawnRow(place.key), end = messagesEnd()
+        const row = mountedElements.get(place.key), end = messagesEnd()
         let relativeOffset = place.relativeOffset + end - from
         const start = row?.isConnected ? end - rowOffset(row) + relativeOffset : 0
         if (start < 0 && !isUnsettled())
@@ -1457,7 +1137,7 @@
 
     /** Whether the end of the list shows its rows lower than the reader had them. */
     function isTooShort(): boolean {
-        const row = viewportAnchor && scrollPosition() > -1 ? drawnRow(viewportAnchor.key) : undefined
+        const row = viewportAnchor && scrollPosition() > -1 ? mountedElements.get(viewportAnchor.key) : undefined
         return !!row?.isConnected && rowOffset(row) - viewportAnchor!.relativeOffset >= 1
     }
 
@@ -1467,12 +1147,10 @@
      * and goes back to the place when a new message makes it longer. Until then it stays at its end.
      */
     function readingAnchor(): ChatViewportAnchor | null {
-        dropReplacedPosition()
         const isMoved = isScrolled()
         if (heldPlace && !isMoved) return heldPlace
         releasePlace()
         const shown = captureDomAnchor()
-        if (goesAlong()) unsettledAt = -1
         if (viewportAnchor && placeEnd?.generation === positionGeneration && isAtListEnd()) {
             viewportAnchor = movedWithEnd(viewportAnchor, placeEnd.offset)
             notePlaceEnd()
@@ -1522,7 +1200,7 @@
         if (!anchor || keySource.keyAt(anchor.indexHint) === anchor.key) return anchor
         const known = keySource.indexOf(anchor.key)
         if (known >= 0) return { ...anchor, indexHint: known }
-        const messageId = messageIdOf(anchor.key)
+        const messageId = renderedMessageIds.get(anchor.key)
         if (messageId === undefined || currentMessageCount(sourceSnapshot) === 0) return anchor
         let indexHint = -1
         for (const { message, absoluteIndex } of loadedRows(sourceSnapshot)) {
@@ -1547,53 +1225,21 @@
         const message = sourceSnapshot ? sourceSnapshot.rowAt(index - renderedStartOffset)?.message : messages?.[index - renderedStartOffset]
         const row = mountedElements.get(key) ?? [...mountedElements].find(([key, element]) => message?.chatId === undefined
             ? Number(element.dataset.chatViewportIndex) === index : renderedMessageIds.get(key) === message.chatId)?.[1]
-        const { top, height } = row?.isConnected ? placedRect(row)
+        const { top, height } = row?.isConnected ? row.getBoundingClientRect()
             : { top: -Infinity, height: measuredHeightIndices.get(index) ?? ESTIMATED_MESSAGE_HEIGHT }
         return { key, indexHint: index, relativeOffset: Math.max(top - (scrollContainer?.getBoundingClientRect().top ?? 0), -height) }
-    }
-
-    /** The place by the stored row before a live row, which is in no viewport. */
-    function storedAnchor(anchor: ChatViewportAnchor | null): ChatViewportAnchor | null {
-        if (!anchor?.key.startsWith(LIVE_ROW_KEY)) return anchor
-        const indexHint = anchor.indexHint - 1
-        const key = [...mountedElements].find(([, element]) => Number(element.dataset.chatViewportIndex) === indexHint)?.[0]
-        return key === undefined ? null
-            : { key, indexHint, relativeOffset: anchor.relativeOffset - (measuredHeights.get(key) ?? ESTIMATED_MESSAGE_HEIGHT) }
-    }
-
-    function drawnRow(key: string): HTMLElement | undefined {
-        const live = key.startsWith(LIVE_ROW_KEY) ? liveRow() : null
-        const element = live?.key === key ? live.element : mountedElements.get(key)
-        return element && liveCover?.stored === element ? liveCover.live : element
-    }
-
-    /** Where a row is on the screen, or its live row while that covers it. */
-    function placedRect(element: HTMLElement): DOMRect {
-        return (liveCover?.stored === element ? liveCover.live : element).getBoundingClientRect()
     }
 
     function correctDomAnchor(anchor: ChatViewportAnchor | null): void {
         if (initialLatestFollow || currentPendingJump()) return
         anchor = heldPlace ?? anchor
         if (!anchor || !scrollContainer) return
-        const element = drawnRow(anchor.key)
-        if (element) keepRowAt(element, anchor.relativeOffset)
-    }
-
-    /** iOS can bring back a position for a moment that a correction has replaced already. It is not a scroll. A held place is kept anyway. */
-    function dropReplacedPosition(): void {
-        const top = scrollPosition(), now = performance.now()
-        if (!scrollContainer || top === lastScrollTop || !replacedPositions.some((replaced) =>
-            Math.abs(replaced.top - top) < 1 && now - replaced.at < PLACE_HOLD_MS && replaced.at > userScrollIntentAt)) return
-        scrollContainer.scrollTo({ top: lastScrollTop, behavior: 'instant' })
-    }
-
-    function keepRowAt(element: HTMLElement, relativeOffset: number): void {
-        if (!scrollContainer) return
+        const element = mountedElements.get(anchor.key)
+        if (!element) return
         const currentOffset =
             element.getBoundingClientRect().top -
             scrollContainer.getBoundingClientRect().top
-        const delta = currentOffset - relativeOffset
+        const delta = currentOffset - anchor.relativeOffset
         if (Math.abs(delta) < 0.5 || typeof scrollContainer.scrollBy !== 'function') {
             notePosition()
             return
@@ -1602,8 +1248,6 @@
         const correctionGeneration = positionGeneration
         if (heldPlace || (holdsPlaces && !isTouchScrolling())) {
             // iOS moves the view itself when rows below it change their height, and adds a relative scroll to that.
-            const now = performance.now()
-            if (!heldPlace) replacedPositions = [...replacedPositions.filter(({ at }) => now - at < PLACE_HOLD_MS), { top: scrollPosition(), at: now }]
             scrollContainer.scrollTo({ top: scrollContainer.scrollTop + delta, behavior: 'instant' })
         } else scrollContainer.scrollBy({ top: delta, behavior: 'instant' })
         notePosition()
@@ -1705,8 +1349,6 @@
         const reloadPointerMap = get(ReloadChatPointer)
         const sourceSnapshot = currentSourceSnapshot()
         const jump = currentPendingJump()
-        dropReplacedPosition()
-        dropOldLoadFailures(sourceSnapshot)
         updateLatestPair()
         const jumpRow = jump && !jump.message ? sourceSnapshot?.rowAt(jump.index) : null
         if (jump && jumpRow && sourceSnapshot) {
@@ -1736,22 +1378,18 @@
             pendingMissingRowsAnchor = null
         }
         const atEnd = isAtListEnd(), aboveEnd = scrollPosition() <= -1
-        const liveReplyId = untrack(() => visibleLiveReplyId)
-        const isWritten = liveReplyId !== undefined || currentChat.isStreaming || isStreamedReply(currentCharacter?.chaId, currentChatId, newLastMessage?.chatId)
-        if (atEnd && !lastLoadedMessage(sourceSnapshot)) unreadEndAt = positionGeneration
         // A reader at the end goes along with a message of the user and with a reply that is still written.
-        if ((atEnd || unreadEndAt === positionGeneration) && cameToEnd && !jump && options.jumpTarget === undefined &&
-            (liveReplyId !== undefined || (newLastMessage && (newLastMessage.role === 'user' || isWritten)))) {
+        if (atEnd && newLastMessage && cameToEnd && !jump && options.jumpTarget === undefined &&
+            (newLastMessage.role === 'user' || currentChat?.isStreaming)) {
             releasePlace()
             initialLatestFollow = true
         }
-        const staysAtEnd = options.jumpTarget === undefined && goesAlong()
         if (atEnd || scrollPosition() !== lastScrollTop) readingAnchor()
         // At the end the place above moved with it, this one did not.
-        if (staysAtEnd || (atEnd && pendingMissingRowsAnchor && mountedElements.has(pendingMissingRowsAnchor.key))) pendingMissingRowsAnchor = null
+        if (atEnd && pendingMissingRowsAnchor && mountedElements.has(pendingMissingRowsAnchor.key)) pendingMissingRowsAnchor = null
         const requestedAnchor = heldPlace ?? options.anchor
         const readerAnchor =
-            initialLatestFollow || jump || staysAtEnd
+            initialLatestFollow || jump
                 ? null
                 : requestedAnchor !== undefined
                   ? requestedAnchor
@@ -1775,12 +1413,7 @@
             pins: currentPins(currentChat, sourceSnapshot),
             ...viewportGeometry(),
         })
-        const movedPlace = movedAnchor(keySource, sourceSnapshot, readerAnchor)
-        const isInLiveRow = !!movedPlace?.key.startsWith(LIVE_ROW_KEY) && !!drawnRow(movedPlace.key)
-        const keptAnchor = storedAnchor(movedPlace)
-        // The live row is gone and nothing took its place.
-        if (keptAnchor && keptAnchor !== movedPlace && !isInLiveRow)
-            keptAnchor.relativeOffset = Math.max(keptAnchor.relativeOffset, -(measuredHeights.get(keptAnchor.key) ?? ESTIMATED_MESSAGE_HEIGHT))
+        const keptAnchor = movedAnchor(keySource, sourceSnapshot, readerAnchor)
         let result = viewportAt(keptAnchor)
         let missesRows = missesSourceRow(result, sourceSnapshot, renderedStartOffset)
         if (keptAnchor && !missesRows && keptAnchor.indexHint >= keySource.length && renderedMessageIds.get(keptAnchor.key) !== undefined) {
@@ -1788,15 +1421,15 @@
             missesRows = missesSourceRow(result, sourceSnapshot, renderedStartOffset)
         }
         // Until the new rows are read, the reader has the old ones, and nothing tells where their messages are now.
-        const preservedAnchor = readerAnchor && (missesRows ? readerAnchor : isInLiveRow ? movedPlace : result.anchor)
+        const preservedAnchor = readerAnchor && (missesRows ? readerAnchor : result.anchor)
         viewportAnchor = preservedAnchor ?? result.anchor
         if (heldPlace) heldPlace = viewportAnchor
         if (pendingMissingRowsAnchor) pendingMissingRowsAnchor = viewportAnchor
         // At its end the chat stays there, unless a new message comes.
-        if (preservedAnchor && ((aboveEnd && preservedAnchor.key !== readerAnchor?.key) || (atEnd && newLastMessage))) expectLateHeights()
+        if (preservedAnchor &&
+            ((aboveEnd && preservedAnchor.key !== readerAnchor?.key) || (atEnd && newLastMessage))) expectLateHeights()
         if (!missesRows) {
             lastMessageId = lastLoadedMessage(sourceSnapshot)?.chatId ?? lastMessageId
-            unreadEndAt = -1
             if (initialLatestFollow) initialLatestMessageCount = messageCount
         }
         viewportResult = result
@@ -1814,72 +1447,11 @@
         chatBody.dataset.chatPinOverflow = String(result.pinOverflow?.count ?? 0)
         chatBody.dataset.chatMeasuredHeightCount = String(measuredHeights.size)
         chatBody.dataset.chatKeyLookupScans = String(keyLookupScans)
-        if (staysAtEnd) stayAtReplyEnd()
-        else {
-            correctDomAnchor(preservedAnchor)
-            notePlaceEnd()
-        }
+        correctDomAnchor(preservedAnchor)
+        notePlaceEnd()
         keepInitialLatestPosition()
         hasRenderedChat = true
         return result
-    }
-
-    function liveChatProps(index: number, stored: Message, translationChoice?: boolean) {
-        const display = () => liveDisplay?.message.chatId === stored.chatId && liveDisplay?.index === index
-            ? liveDisplay : undefined
-        const current = () => display()?.message ?? stored
-        const user = stored.role === 'user'
-        return {
-            get message() { return current().data },
-            get liveReplyMessage() { return current() },
-            get liveReplyDeferDisplay() { return liveDeferDisplay },
-            get liveReplyLayout() { return display()?.layout?.prepared },
-            idx: index,
-            get totalLength() { return Math.max(index + 1, liveStoredCount) },
-            isLastMemory: false,
-            get img() { return (user ? resolvedUserImage : resolvedCharacterImage) ?? '' },
-            get character() { return simpleChar },
-            get largePortrait() { return (user ? userIconPortrait : currentCharacter.largePortrait) ?? false },
-            role: stored.role,
-            get name() { return user ? currentUsername : currentCharacter.name },
-            isComment: stored.isComment ?? false,
-            disabled: stored.disabled ?? false,
-            messageGenerationInfo: stored.generationInfo,
-            // The stored row translates the reply, also while this one still covers it.
-            isStreaming: true,
-            get isOptimizedStreamingMessage() {
-                return livePerformanceMode !== 'off' || (DBState.db.streamingThoughtMode ?? 'recent') !== 'off' || liveDeferDisplay
-            },
-            get streamingOptimizationMode() { return livePerformanceMode },
-            get rawStreamingText() { return current().data },
-            get parserProjection() { return display()?.projection },
-            get parserAbortSignal() { return display()?.signal },
-            get onDisplaySettled() { return display()?.settled },
-            translationChoice,
-            selectedConversationOperations,
-        }
-    }
-
-    // Keep the viewport key and height tracking while the transient Chat owns this slot.
-    function mountContinuedReply(key: string, element: HTMLElement, index: number, stored: Message, translationChoice?: boolean) {
-        const instance = mount(Chat, {
-            target: element,
-            context: windowLayerContext,
-            props: liveChatProps(index, stored, translationChoice),
-        })
-        mountInstances.set(key, instance)
-        renderedMessageIds.set(key, stored.chatId)
-        element.dataset.nativeLiveReply = stored.chatId
-        hasMountedUsableRow = true
-        initialRowsLoading = false
-        initialRowsLoadFailed = false
-        settleRowMountWaiters(key, true)
-    }
-
-    function refreshRowDisplay(instance: ChatInstance | undefined, state: ChatDisplayRefresh) {
-        if (!instance?.refreshMessageDisplay) return
-        instance.refreshMessageDisplay(state)
-        releaseMountProjection.get(instance)?.()
     }
 
     function missesSourceRow(
@@ -1894,8 +1466,6 @@
         )
     }
 
-    // What a mounted row keeps includes every variable of this function that any function inside it uses,
-    // so none of them may use the snapshot: it holds the rows of the whole viewport.
     function renderViewportRows(
         scope: string,
         result: ChatViewportResult,
@@ -1906,9 +1476,8 @@
     ): void {
         const currentRenderKeys = new Set<string>()
         const orderedElements: HTMLElement[] = []
-        const rowsToMeasure: HTMLElement[] = []
         const existingGaps = new Map(
-            rowContainers().flatMap((container) => Array.from(container.children))
+            Array.from(chatBody.children)
                 .filter((element): element is HTMLElement => element instanceof HTMLElement && !!element.dataset.chatGap)
                 .map((element) => [element.dataset.chatGap, element]),
         )
@@ -1928,27 +1497,17 @@
             pendingMissingRowsAnchor = viewportAnchor
             return
         }
-        // Windowed adoption rotates every key. Keep a drawn row, with its edit intent, only
-        // when the same message is still at its position on the same source. A row that is drawn
-        // again first takes the last height of its message, or of the message it replaces, so
-        // that the rows above it stay in place.
+        // A commit gives every message a new row. It first takes the last height of its message, or of the one it
+        // replaces, so that the rows above it stay in place.
+        const messageHeights = new Map<string, number>()
         const replacedHeights = new Map<number, number>()
-        const movedHeights = new Map<string, number>()
-        if (sourceSnapshot && sourceSnapshot.sourceToken === renderedSourceToken) {
-            for (const [key, element] of [...mountedElements]) {
-                if (sourceSnapshot.indexOfKey(key as ConversationViewportKey) >= 0) continue
-                const index = Number(element.dataset.chatIndex)
-                const nextKey = sourceSnapshot.keyAt(index)
-                const messageId = renderedMessageIds.get(key)
-                const keepsPlace = !!messageId && sourceSnapshot.rowAt(index)?.message.chatId === messageId
-                const { height } = element.getBoundingClientRect()
-                if (messageId && !keepsPlace) movedHeights.set(messageId, height)
-                if (nextKey === undefined || nextKey === key || mountedElements.has(nextKey)) continue
-                if (keepsPlace) remapMountedSourceRows(sourceSnapshot, key)
-                else replacedHeights.set(index, height)
-            }
+        if (sourceSnapshot) for (const [key, element] of mountedElements) {
+            if (sourceSnapshot.indexOfKey(key as ConversationViewportKey) >= 0) continue
+            const { height } = element.getBoundingClientRect()
+            const messageId = renderedMessageIds.get(key)
+            if (messageId) messageHeights.set(messageId, height)
+            replacedHeights.set(Number(element.dataset.chatIndex), height)
         }
-        renderedSourceToken = sourceSnapshot?.sourceToken
         const activeStreamingIndex =
             (performanceMode !== 'off' ||
                 (DBState.db.streamingThoughtMode ?? 'recent') !== 'off' ||
@@ -1967,7 +1526,6 @@
             rerollIndex--
         }
         const globalReloadPointer = get(ReloadGUIPointer)
-        let covered: { live: HTMLElement; instance?: ChatInstance } | null = null
 
         for (const row of [...result.rows].reverse()) {
             if (row.kind === 'gap') {
@@ -1988,7 +1546,7 @@
                 const element = ensureElement(key, row.index)
                 currentRenderKeys.add(key)
                 renderConversationStart(key, element, totalMessages)
-                element.classList.toggle('is-latest-chat-row', totalMessages === 0 && visibleLiveReplyId === undefined)
+                element.classList.toggle('is-latest-chat-row', totalMessages === 0)
                 orderedElements.push(element)
                 continue
             }
@@ -2007,35 +1565,10 @@
                 }
                 continue
             }
-            let replacing = replacementId !== undefined && index === liveReplyIndex && message.chatId === replacementId
-            if (replacing && (hasActiveEditor(key) || pendingConversationDrafts().some(draft => editorDraftMatches(draft, index, message)))) {
-                // Only the stored Chat can save the draft. Acknowledge each hidden frame until the editor closes.
-                liveDisplay?.settled()
-                replacing = false
-            }
-            if (index === totalMessages - 1 && message.chatId !== undefined &&
-                untrack(() => heldLiveDisplay?.message.chatId) === message.chatId) covered = liveCover ?? untrack(detachLiveRow)
-            const previous = mountedElements.get(key)
-            const translationChoice = replacing ? untrack(() => mountInstances.get(key)?.chosenTranslation?.()) : undefined
-            if (previous && (previous.dataset.nativeLiveReply !== (replacing ? replacementId : undefined) ||
-                replacing && previous.dataset.chatIndex !== String(index))) {
-                removeMountedRow(key)
-            }
             const element = ensureElement(key, row.index)
             renderedMessageIds.set(key, message.chatId)
-            if (covered && index === totalMessages - 1) {
-                element.style.display = 'none'
-                liveCover = { ...covered, stored: element }
-                if (covered.instance) orderedElements.push(covered.live)
-            }
             element.dataset.chatIndex = String(index)
             currentRenderKeys.add(key)
-            if (replacing) {
-                if (!mountInstances.has(key)) mountContinuedReply(key, element, index, message, translationChoice)
-                element.classList.toggle('is-latest-chat-row', index === totalMessages - 1)
-                orderedElements.push(element)
-                continue
-            }
             const messageLargePortrait = message.role === 'user'
                 ? (userIconPortrait ?? false)
                 : ((currentCharacter as character).largePortrait ?? false)
@@ -2052,7 +1585,7 @@
                 streaming: isStreaming,
             }
             const bookmarked = currentChat?.bookmarks?.includes(message.chatId ?? '') ?? false
-            const lastHeight = (message.chatId ? movedHeights.get(message.chatId) : undefined) ?? replacedHeights.get(index)
+            const lastHeight = (message.chatId ? messageHeights.get(message.chatId) : undefined) ?? replacedHeights.get(index)
             const renderSignature = createChatRenderSignature({
                 message,
                 index,
@@ -2066,33 +1599,28 @@
                 displayName: message.role === 'user' ? currentUsername : currentCharacter.name,
                 parserCharacter,
                 parserCharacterStamp,
-                layoutSource: nativeLayoutSource,
             })
             const previousSignature = renderSignatures.get(key)
             if (viewportRow && sourceSnapshot && activeViewportSource &&
                 (previousSignature?.index !== index || sourceHandoffRuntimeKeys.has(key))) {
                 const source = activeViewportSource
-                const viewportSourceToken = sourceSnapshot.sourceToken
                 untrack(() => mountInstances.get(key)?.updateViewportBinding?.({
                     viewportRow,
-                    viewportSourceToken,
+                    viewportSourceToken: sourceSnapshot.sourceToken,
                     captureViewportTarget: () => source.captureMessageTarget(viewportRow.key),
                     totalMessages,
                     preserveDisplay: true,
                 }))
             }
-            // A row that still shows its message is refreshed in place, also when the chat was loaded whole or paged out.
-            const mountedRow = mountInstances.get(key)
-            const mountedMessage = mountedRow && mountedMessages.get(mountedRow)
-            const sameMessageId = !!message.chatId && mountedMessage?.id === message.chatId
-            if (sameMessageId && !pinReasons.has(key)) sourceHandoffRuntimeKeys.delete(key)
             // A whole chat keeps the keys of places when it replaces several messages at once. A message can also
             // get another ID where it is, alone or written again together with others.
             const position = sourceSnapshot?.positionKeyAt?.(index)
+            const mountedRow = mountInstances.get(key)
+            const mountedMessage = mountedRow && mountedMessages.get(mountedRow)
             const showsOtherMessage =
                 !!mountedMessage &&
                 mountedMessage.position !== position &&
-                !sameMessageId &&
+                (!message.chatId || mountedMessage.id !== message.chatId) &&
                 mountedMessage.text !== message.data
             if (mountedMessage && !showsOtherMessage)
                 Object.assign(mountedMessage, { id: message.chatId, text: message.data, position })
@@ -2207,7 +1735,7 @@
                         ) {
                             return false
                         }
-                        if (!sourceToken) return activeViewportSource === null
+                        if (!sourceSnapshot) return activeViewportSource === null
                         if (activeViewportSource !== source) return false
                         const snapshot = currentSourceSnapshot()
                         if (snapshot?.sourceToken !== sourceToken || snapshot.version !== sourceVersion)
@@ -2220,9 +1748,6 @@
                     },
                     run: (settled) => {
                         if (parserProjectionState) parserProjectionState.displayStarted = true
-                        // A remount or a script reload can change the height later, even when the row keeps its message.
-                        if ((!refreshMountedDisplay || previousSignature?.reloadPointer !== renderSignature.reloadPointer) &&
-                            mountInstances.has(key) && !isAtListEnd() && !isScrolled()) expectLateHeights()
                         if (refreshMountedDisplay) {
                             const instance = mountInstances.get(key)
                             // Exit the preview in the retained Chat before requesting
@@ -2237,7 +1762,7 @@
                             )
 
                             untrack(() =>
-                                refreshRowDisplay(instance, {
+                                instance?.refreshMessageDisplay?.({
                                     message: message.data,
                                     index,
                                     character: simpleChar,
@@ -2262,6 +1787,8 @@
                             chatView.rendered(key, chatViewReport)
                             return
                         }
+                        // A message that is drawn again can get its height later still.
+                        if (mountInstances.has(key) && !isAtListEnd() && !isScrolled()) expectLateHeights()
                         releaseRowRuntimeState(key, true)
                         unmountInstance(key)
                         element.replaceChildren()
@@ -2302,7 +1829,6 @@
                                 character: simpleChar,
                                 largePortrait: messageLargePortrait,
                                 messageGenerationInfo: message.generationInfo,
-                                translationChoice: liveCover?.stored === element ? liveCover.instance?.chosenTranslation?.() : undefined,
                                 role: message.role,
                                 name: message.role === 'user' ? currentUsername : currentCharacter.name,
                                 isComment: message.isComment ?? false,
@@ -2311,11 +1837,10 @@
                                 isOptimizedStreamingMessage: activeStreamingMessage,
                                 streamingOptimizationMode: performanceMode,
                                 rawStreamingText: message.data,
-                                get parserProjection() { return parserProjection },
+                                parserProjection,
                                 parserAbortSignal: parserProjectionState?.controller.signal,
                             },
                         })
-                        releaseMountProjection.set(instance, () => { parserProjection = undefined })
                         mountInstances.set(key, instance)
                         mountedMessages.set(instance, { id: message.chatId, text: message.data, position })
                         if (restoredEditor) holdRestoredEditor(key, element, restoredEditor)
@@ -2334,7 +1859,7 @@
                 pendingRowMounts.delete(key)
                 // A held row keeps its reservation until the hold releases it.
                 if (!activeRowPreparations.has(key) && !(rowReleaseHold && heldRowReleases.has(key)))
-                    clearQueuedRowHeight(element, rowsToMeasure)
+                    clearQueuedRowHeight(element)
                 const instance = mountInstances.get(key)
                 let refreshedDisplay = false
                 if ((sourceHandoff || preserveMountedRuntime) && viewportRow && activeViewportSource && sourceSnapshot) {
@@ -2358,7 +1883,7 @@
                     // lease was aborted. Publish the replacement context and signal
                     // together so the retained body can render the new text.
                     untrack(() =>
-                        refreshRowDisplay(instance, {
+                        instance?.refreshMessageDisplay?.({
                             message: message.data,
                             index,
                             character: simpleChar,
@@ -2381,7 +1906,7 @@
                     // an open editor's row only moved. Keep the previous signature so the
                     // row still refreshes after the editor closes.
                     untrack(() =>
-                        refreshRowDisplay(instance, {
+                        instance?.refreshMessageDisplay?.({
                             message: message.data,
                             index,
                             character: simpleChar,
@@ -2402,17 +1927,13 @@
                 }
             }
 
-            const latest = index === totalMessages - 1 && (visibleLiveReplyId === undefined || liveReplyIndex <= index)
+            const latest = index === totalMessages - 1
             element.classList.toggle('is-latest-chat-row', latest)
             element.classList.toggle('is-reroll-chat-row', index === rerollIndex)
             orderedElements.push(element)
         }
 
-        const tailStart = visibleLiveReplyId === undefined ? Infinity : liveReplyIndex + startOffset
-        const tailRows = orderedElements.filter((element) => Number(element.dataset.chatGapStart ?? element.dataset.chatViewportIndex) >= tailStart)
-        reconcileChatViewportChildren(chatTail, tailRows)
-        reconcileChatViewportChildren(chatBody, orderedElements.slice(tailRows.length))
-        if (rowsToMeasure.length) measureAutoContent(rowsToMeasure)
+        reconcileChatViewportChildren(chatBody, orderedElements)
         for (const key of renderKeys) {
             if (!currentRenderKeys.has(key)) removeMountedRow(key)
         }
@@ -2428,12 +1949,14 @@
             lastMountedSourceTailKey = null
         }
         renderKeys = currentRenderKeys
-        if (!covered || liveCover?.stored.dataset.chatMountPending !== 'true') releaseLiveRow()
         for (const key of [...pendingRowMounts.keys()]) {
             if (!currentRenderKeys.has(key)) pendingRowMounts.delete(key)
         }
         startRowMountDrain()
-        if (pendingMissingRowsAnchor && drawnRow(pendingMissingRowsAnchor.key)) {
+        if (
+            pendingMissingRowsAnchor &&
+            mountedElements.has(pendingMissingRowsAnchor.key)
+        ) {
             completePendingMissingRowsAnchor(pendingMissingRowsAnchor.key)
         }
     }
@@ -2449,31 +1972,23 @@
         })
     }
 
-    function markRowMountPending(key: string, element: HTMLElement, replacedHeight?: number): void {
+    function markRowMountPending(key: string, element: HTMLElement, lastHeight?: number): void {
         element.dataset.chatMountPending = 'true'
         if (!mountInstances.has(key)) {
-            const height = measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
+            const height = measuredHeights.get(key) ?? (lastHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
             element.dataset.chatHeightPending = 'true'
-            element.setAttribute('aria-hidden', 'true')
+            // Lays out content-visibility: auto content until the settled row is measured.
             element.dataset.chatMeasuringContent = 'true'
             element.style.minHeight = `${height}px`
             element.style.flexBasis = `${height}px`
         }
     }
 
-    function clearQueuedRowHeight(element: HTMLElement, rowsToMeasure: HTMLElement[], place?: ChatViewportAnchor | null): void {
-        // A source handoff can release a mount during reconciliation. Only scan newly drawn rows,
-        // including redraws that replaced the boxes marked during a width change.
-        if (element.dataset.chatMountPending && element.dataset.chatMeasuringContent) rowsToMeasure.push(element)
+    function clearQueuedRowHeight(element: HTMLElement): void {
         element.style.removeProperty('min-height')
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
-        if (element.dataset.chatHeightPending) {
-            delete element.dataset.chatHeightPending
-            element.removeAttribute('aria-hidden')
-            element.removeAttribute('inert')
-        }
-        if (liveCover?.stored === element) releaseLiveRow(place)
+        delete element.dataset.chatHeightPending
         if (element.dataset.chatMeasuringContent) {
             // Report the settled size even when it equals the reservation.
             resizeObserver?.unobserve(element)
@@ -2496,13 +2011,9 @@
         return next
     }
 
-    function finishRowPreparation(key: string, token: RowPreparation): void {
+    function finishRowPreparation(key: string, token: object): void {
         if (activeRowPreparations.get(key) !== token) return
         activeRowPreparations.delete(key)
-        if ('pendingReads' in token) {
-            token.pendingReads?.dispose()
-            token.pendingReads = undefined
-        }
         if (mountDrainQueued || destroyed) return
         mountDrainQueued = true
         const generation = mountQueueGeneration
@@ -2526,26 +2037,17 @@
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
         leaveEndWhenMoved()
-        // A redraw at or below the reader can already have moved the text. A redraw above
-        // cannot, and must not undo a height change that left the reader at the end.
-        const staysAtEnd = goesAlong()
-        const aboveReader = viewportAnchor && elements.every(row => Number(row.dataset.chatViewportIndex) < viewportAnchor!.indexHint)
-        const anchor = initialLatestFollow || currentPendingJump() || staysAtEnd ? null
-            : (isReserved || aboveReader) && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
+        // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
+        const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
-            const rect = placedRect(element)
+            const rect = element.getBoundingClientRect()
             return { height: rect.height, outside: !!containerRect && isOutsideViewport(rect, containerRect) }
         })
         beginViewportLayoutChange()
-        const rowsToMeasure: HTMLElement[] = []
-        for (const element of elements) clearQueuedRowHeight(element, rowsToMeasure, anchor)
-        if (rowsToMeasure.length) measureAutoContent(rowsToMeasure)
-        if (staysAtEnd) stayAtReplyEnd()
-        else {
-            correctDomAnchor(anchor)
-            notePlaceEnd()
-        }
+        for (const element of elements) clearQueuedRowHeight(element)
+        correctDomAnchor(anchor)
+        notePlaceEnd()
         releasePlaceAtEnd()
         keepInitialLatestPosition()
         if (!watch) return
@@ -2557,7 +2059,7 @@
     }
 
     function readingPointTop(anchor = captureDomAnchor()): number {
-        const element = anchor ? drawnRow(anchor.key) : undefined
+        const element = anchor ? mountedElements.get(anchor.key) : undefined
         if (element?.isConnected) return element.getBoundingClientRect().top
         return scrollContainer?.getBoundingClientRect().top ?? 0
     }
@@ -2566,7 +2068,7 @@
         if (!rowReleaseHold || element.dataset.chatHeightPending !== 'true') return false
         if (initialLatestFollow || currentPendingJump()) return false
         // A drag follows rows the app corrects; only growth above the reading point moves it.
-        return rowReleaseHold === 'key' || placedRect(element).top < readingPointTop()
+        return rowReleaseHold === 'key' || element.getBoundingClientRect().top < readingPointTop()
     }
 
     function releaseHeldRows(fromTop?: number): boolean {
@@ -2582,7 +2084,7 @@
                 heldRowReleases.delete(key)
                 continue
             }
-            if (fromTop !== undefined && placedRect(element).top < fromTop) continue
+            if (fromTop !== undefined && element.getBoundingClientRect().top < fromTop) continue
             heldRowReleases.delete(key)
             elements.push(element)
         }
@@ -2665,7 +2167,7 @@
         const touchScrolling = now - lastTouchAt <= TOUCH_FLING_MS
         if (!touchScrolling && (!wheelAnimated || now - lastWheelAt > USER_SCROLL_INTENT_MS)) return
         const anchor = captureDomAnchor()
-        const element = anchor ? drawnRow(anchor.key) : undefined
+        const element = anchor ? mountedElements.get(anchor.key) : undefined
         if (!anchor || !element?.isConnected) {
             scrollShiftWatch = null
             return
@@ -2694,7 +2196,7 @@
     function restoreScrollShift(): void {
         const watch = scrollShiftWatch
         if (!watch || !scrollContainer) return
-        const element = drawnRow(watch.key)
+        const element = mountedElements.get(watch.key)
         if (!element?.isConnected || rowReleaseHold || initialLatestFollow || currentPendingJump() || heldPlace) {
             scrollShiftWatch = null
             return
@@ -2736,15 +2238,12 @@
         handleScroll()
     }
 
-    function settlePreparedRow(key: string, token: RowPreparation): void {
+    function settlePreparedRow(key: string, token: object): void {
         if (destroyed || activeRowPreparations.get(key) !== token) return
         const element = mountedElements.get(key)
         if (element?.dataset.chatMountPending === 'true') {
-            if (shouldHoldRowRelease(element)) {
-                // A held row can survive a Tab press. Even an overflow box can receive focus.
-                element.inert = true
-                heldRowReleases.add(key)
-            } else releaseRowReservations([element])
+            if (shouldHoldRowRelease(element)) heldRowReleases.add(key)
+            else releaseRowReservations([element])
         }
         if (element && !element.dataset.chatConversationStartSignature) {
             if (rowsStartedAt !== null) {
@@ -2789,8 +2288,6 @@
         const [key, state] = next
         state.preparationPending = false
         activeRowPreparations.set(key, state)
-        // The projection can capture chat variables before Chat mounts and reports its reads.
-        state.pendingReads = registerDisplayRow(() => state.row.absoluteIndex)
         resolveRowParserProjection(key, state)
         return true
     }
@@ -2822,9 +2319,7 @@
         key: string,
         generation: number,
     ): Promise<boolean> {
-        // Between two preparations a row that still reserves its height is in none of the queues.
-        if (mountInstances.has(key) && !activeRowPreparations.has(key) && mountedElements.get(key)?.dataset.chatHeightPending !== 'true')
-            return Promise.resolve(true)
+        if (mountInstances.has(key) && !activeRowPreparations.has(key)) return Promise.resolve(true)
         const projection = rowParserProjections.get(key)
         if (
             projection?.failed &&
@@ -2877,10 +2372,9 @@
             settleRowMountWaiters(key, false)
     }
 
-    function remapMountedSourceRows(nextSnapshot: ConversationViewportSnapshot, onlyKey?: string): void {
+    function remapMountedSourceRows(nextSnapshot: ConversationViewportSnapshot): void {
         const remapped: Array<{ previousKey: string; nextKey: string }> = []
         for (const [previousKey, element] of mountedElements) {
-            if (onlyKey !== undefined && previousKey !== onlyKey) continue
             const absoluteIndex = Number(element.dataset.chatIndex)
             if (!Number.isSafeInteger(absoluteIndex) || absoluteIndex < 0) continue
             const nextKey = nextSnapshot.keyAt(absoluteIndex)
@@ -2888,7 +2382,6 @@
             remapped.push({ previousKey, nextKey })
         }
         for (const key of [...rowParserProjections.keys()]) {
-            if (onlyKey !== undefined && key !== onlyKey) continue
             releaseRowParserProjection(key)
         }
         for (const { previousKey, nextKey } of remapped) {
@@ -2898,7 +2391,6 @@
             moveKeyedEntry(mountInstances, previousKey, nextKey)
             moveKeyedEntry(renderSignatures, previousKey, nextKey)
             moveKeyedEntry(renderedMessageIds, previousKey, nextKey)
-            if (onlyKey !== undefined && blurredEditorPins.delete(previousKey)) blurredEditorPins.add(nextKey)
             moveKeyedEntry(pinReasons, previousKey, nextKey)
             moveKeyedEntry(playingMedia, previousKey, nextKey)
             moveKeyedEntry(measuredHeights, previousKey, nextKey)
@@ -2937,26 +2429,18 @@
         return element
     }
 
-    // What the greeting shows. Its row keeps these values and not the character, which can have a whole chat.
-    function conversationStartCharacter(source: character) {
-        const { chaId, name, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
-            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait } = source
-        return {
-            chaId, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
-            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait,
-            get name() { return currentCharacter?.name ?? name },
-            chatPage: 0,
-            chats: [{ fmIndex: source.chats[source.chatPage].fmIndex }],
-        }
-    }
-
-    function conversationStartSignature(totalMessages: number, historySnapshot?: ConversationViewportSnapshot): string {
+    function renderConversationStart(
+        key: string,
+        element: HTMLElement,
+        totalMessages: number,
+    ): void {
         const character = currentCharacter as character
-        const currentChat = character.chats?.[character.chatPage]
-        return JSON.stringify([
+        const currentChat = character.chats[character.chatPage]
+        const historySnapshot = activeViewportSource?.snapshot()
+        const signature = JSON.stringify([
             character.chaId,
-            currentChat?.id,
-            currentChat?.fmIndex,
+            currentChat.id,
+            currentChat.fmIndex,
             character.firstMessage,
             character.alternateGreetings,
             character.creatorNotes,
@@ -2968,18 +2452,7 @@
             get(ReloadGUIPointer),
             [historySnapshot?.storeRevision, historySnapshot?.historyVersion ?? 0],
             get(ReloadChatPointer)[-1] ?? 0,
-            nativeLayoutSource,
         ])
-    }
-
-    function renderConversationStart(
-        key: string,
-        element: HTMLElement,
-        totalMessages: number,
-    ): void {
-        const character = currentCharacter as character
-        const historySnapshot = activeViewportSource?.snapshot()
-        const signature = conversationStartSignature(totalMessages, historySnapshot)
         const previousSignature = element.dataset.chatConversationStartSignature
         if (previousSignature && previousSignature !== signature && mountInstances.has(key)) {
             const previousInputs = JSON.parse(previousSignature)
@@ -2989,13 +2462,12 @@
             previousInputs[11] = nextInputs[11]
             previousInputs[12] = nextInputs[12]
             previousInputs[13] = nextInputs[13]
-            previousInputs[14] = nextInputs[14]
             if (JSON.stringify(previousInputs) === signature) {
                 element.dataset.chatConversationStartSignature = signature
                 // The greeting parser keeps the settings, preset and character values it was
                 // prepared with, so a display refresh of the greeting prepares it again.
                 const previous = JSON.parse(previousSignature)
-                const forced = [11, 13, 14].some((input) => previous[input] !== nextInputs[input])
+                const forced = previous[11] !== nextInputs[11] || previous[13] !== nextInputs[13]
                 untrack(() => mountInstances.get(key)?.refreshConversationStartParser?.(totalMessages, historySnapshot, forced))
                 return
             }
@@ -3015,7 +2487,6 @@
         if (previous) finishRowPreparation(key, previous)
         element.dataset.chatConversationStartSignature = signature
         const displayRequestOrder = pendingRowMounts.get(key)?.displayRequestOrder ?? nextDisplayListenerOrder()
-        const startCharacter = conversationStartCharacter(character)
         markRowMountPending(key, element)
         const request: PendingRowMount = {
             key, element,
@@ -3029,7 +2500,7 @@
                     target: element,
                     context: windowLayerContext,
                     props: {
-                        currentCharacter: startCharacter,
+                        currentCharacter: character,
                         resolvedImage: resolvedCharacterImage ?? '',
                         showAiWarning,
                         totalMessages,
@@ -3155,7 +2626,7 @@
             }
             const instance = mountInstances.get(key)
             const element = mountedElements.get(key)
-            if (!instance || !element || element.dataset.nativeLiveReply !== undefined || pendingRowMounts.has(key)) continue
+            if (!instance || !element || pendingRowMounts.has(key)) continue
             if (hasActiveEditor(key)) {
                 discardEditorDraft(currentCharacter.chaId, conversationId, draft)
                 continue
@@ -3217,10 +2688,9 @@
         }
         // The chat is still on the way to its saved place.
         if (pendingReturn) return
-        // Another screen takes the list off the page before the chat is told, another chat the row of a reply that is
-        // written. Nothing can be measured then.
-        const isGone = !chatBody.isConnected || (!!viewportAnchor?.key.startsWith(LIVE_ROW_KEY) && !liveRow()?.element.isConnected)
-        const anchor = storedAnchor(isGone ? heldPlace ?? viewportAnchor : readingAnchor())
+        // Another screen takes the list off the page before the chat is told. Nothing can be measured then.
+        const isGone = !chatBody.isConnected
+        const anchor = isGone ? heldPlace ?? viewportAnchor : readingAnchor()
         if (!anchor) return
         chatScreenState.writeAnchor({ characterId: renderedOwnerId, conversationId: renderedConversationId }, {
             index: Math.max(0, anchor.indexHint - renderedStartOffset),
@@ -3503,7 +2973,7 @@
         state: RowParserProjectionState,
     ): void {
         if (rowParserProjections.get(key) !== state || state.controller.signal.aborted) return
-        state.controller.abort(supersededReason)
+        state.controller.abort()
         queueProjectionReconcile()
     }
 
@@ -3533,7 +3003,7 @@
         if (!state) return
         rowParserProjections.delete(key)
         finishRowPreparation(key, state)
-        state.controller.abort(supersededReason)
+        state.controller.abort()
         if (state.retryTimer !== null) clearTimeout(state.retryTimer)
         releaseResolvedRowParserProjection(state)
         parserProjectionLoadFailed = [...rowParserProjections.values()].some(
@@ -3549,11 +3019,10 @@
     }
 
     function clearMountedRows(): void {
-        untrack(releaseLiveRow)
         for (const key of [...renderKeys]) removeMountedRow(key)
         for (const key of [...mountedElements.keys()]) removeMountedRow(key)
         renderKeys.clear()
-        for (const container of rowContainers()) container?.replaceChildren()
+        chatBody?.replaceChildren()
     }
 
     function addPin(key: string, reason: ChatViewportPinReason): void {
@@ -3772,7 +3241,7 @@
                 overscan: VIEWPORT_OVERSCAN,
                 estimatedMessageHeight: ESTIMATED_MESSAGE_HEIGHT,
                 measuredHeightsByIndex: measuredHeightIndices,
-                anchor: storedAnchor(anchor),
+                anchor,
                 pins: currentPins(currentCharacter.chats[currentCharacter.chatPage], sourceSnapshot),
                 ...viewportGeometry(),
             })
@@ -3782,7 +3251,7 @@
                 return
             }
         }
-        for (const gap of rowContainers().flatMap((container) => Array.from(container.children))) {
+        for (const gap of Array.from(chatBody.children)) {
             if (!(gap instanceof HTMLElement) || !gap.dataset.chatGap) continue
             const height = measureChatViewportRange(
                 Number(gap.dataset.chatGapStart), Number(gap.dataset.chatGapEnd),
@@ -3845,7 +3314,6 @@
                         resizeObserver?.unobserve(row)
                         resizeObserver?.observe(row, { box: 'border-box' })
                     }
-                    measureAutoContent(remeasuredRows)
                 }
                 containerWidth = width
                 containerHeight = height
@@ -3853,7 +3321,6 @@
             }
             // Its entry here comes from a layout that did not lay out its content yet; the renewed observation reports it.
             if (remeasuredRows?.has(element)) continue
-            if (element === liveCover?.stored) continue
             const key = element.dataset.chatRenderKey
             const box = entry.borderBoxSize?.[0]
             const vertical = box && /^(vertical|sideways)/.test(getComputedStyle(element).writingMode)
@@ -3870,7 +3337,7 @@
             // measurement ends, since the browser skips far content again as soon as it does.
             const skipped = !unchanged && hasSkippedAutoContent(element)
             if (measuringContent && element.dataset.chatMountPending !== 'true')
-                finishContentMeasurement(element)
+                delete element.dataset.chatMeasuringContent
             if (unchanged || skipped) continue
             const previousHeight = measuredHeights.get(key)
             changedHeights += Math.abs(height - (previousHeight ?? measuredHeightIndices.get(index) ?? ESTIMATED_MESSAGE_HEIGHT))
@@ -3891,8 +3358,6 @@
         noteHeightChange(0, changedHeights)
         watchScrollShift(heightChange)
         if (!changed) return
-        // A continued reply grows in the row of its message.
-        if (entries.some(({ target }) => target instanceof HTMLElement && target.dataset.nativeLiveReply !== undefined)) keepPlaceBesideReply(true)
         keepHeldPlace()
         pruneMeasuredHeights()
         if (scheduledReconcileFrame !== null) return
@@ -3901,64 +3366,6 @@
             refreshViewportHeights()
         })
     }
-
-    /**
-     * Goes back to the reader's place when a reply that is written has grown, as no commit draws it. The browser keeps a
-     * row above it. Of the reply it keeps nothing, and the next scroll would take what it grew for a move of the reader,
-     * so that a reader who sees only the reply goes back as soon as its text is drawn.
-     */
-    function keepPlaceBesideReply(isLaidOut: boolean): void {
-        const live = liveRowElement(), row = viewportAnchor && drawnRow(viewportAnchor.key)
-        if (!scrollContainer || !live || !row || initialLatestFollow || currentPendingJump() || goesAlong()) return
-        const start = viewportAnchor!.relativeOffset + live.getBoundingClientRect().top - row.getBoundingClientRect().top
-        const isMoved = isScrolled()
-        if (start >= 1 || cameToEnd) {
-            // Chromium keeps what follows the messages instead, once it is in view, as the message field is near the end.
-            const keepsEnd = messagesEnd() <= scrollContainer.clientHeight && performance.now() - readerScrollAt > SCROLL_ANIMATION_GAP_MS
-            if (!isLaidOut || isMoved || !(isDesktopWebKit || holdsPlaces || keepsEnd)) return
-            expectLateHeights()
-            returnToPlace()
-            return
-        }
-        // In WebKit nothing holds the text on the way to the end, as a new position would end that scroll. A wheel goes on.
-        if ((holdsPlaces || (isDesktopWebKit && lastWheelAt !== userScrollIntentAt)) &&
-            (isMoved ? scrollPosition() > lastScrollTop : performance.now() - readerReturnAt <= SCROLL_ANIMATION_GAP_MS)) {
-            takePlace()
-            return
-        }
-        if (isMoved) {
-            // The event of that scroll is still to come.
-            readerScrollAt = performance.now()
-            viewportAnchor = { ...viewportAnchor!, relativeOffset: viewportAnchor!.relativeOffset + lastScrollTop - scrollPosition() }
-        }
-        expectLateHeights()
-        correctDomAnchor(viewportAnchor)
-        notePlaceEnd()
-    }
-
-    /** At the end of a reply that is written the list shows its end, whatever changed above. */
-    function stayAtReplyEnd(): void {
-        if (scrollContainer && scrollContainer.scrollTop !== 0) scrollContainer.scrollTop = 0
-        notePosition()
-        takePlace()
-    }
-
-    $effect(() => {
-        const live = liveReplyElement
-        if (!live || typeof ResizeObserver === 'undefined') return
-        const drawn = new MutationObserver(() => keepPlaceBesideReply(false))
-        drawn.observe(live, { childList: true, characterData: true, subtree: true })
-        // Images get their heights later. The list can also stay where it is, and then nothing else notes its height.
-        const observer = new ResizeObserver(() => {
-            if (scrollPosition() === lastScrollTop) notePosition()
-            keepPlaceBesideReply(true)
-        })
-        observer.observe(live)
-        return () => {
-            drawn.disconnect()
-            observer.disconnect()
-        }
-    })
 
     /** After a jump to the end the chat stays there like one that was opened, while its messages get their heights. */
     function stayAtEnd(): void {
@@ -4073,7 +3480,6 @@
     }
 
     function handleScroll(): void {
-        dropReplacedPosition()
         if (heldPlace && !isScrolled()) {
             keepHeldPlace()
             return
@@ -4099,7 +3505,6 @@
         }
         // Browser scroll anchoring also moves the position while rows grow.
         readerScrollAt = performance.now()
-        readerReturnAt = movingNewer ? readerScrollAt : Number.NEGATIVE_INFINITY
         if (scrollPointerHeld || readerScrollAt - userScrollIntentAt < USER_SCROLL_INTENT_MS) onScrollMove?.()
         positionGeneration += 1
         pendingSourceHandoffAnchor = null
@@ -4110,7 +3515,7 @@
         if (rowReleaseHold === 'pointer' && heldRowReleases.size > 0 && releaseHeldRows(readingPointTop(viewportAnchor)))
             return
         const containerRect = scrollContainer.getBoundingClientRect()
-        const gaps = rowContainers().flatMap((container) => [...container.querySelectorAll<HTMLElement>('[data-chat-gap]')])
+        const gaps = [...chatBody.querySelectorAll<HTMLElement>('[data-chat-gap]')]
         const visibleGap = gaps.find((gap) => {
             const rect = gap.getBoundingClientRect()
             return (
@@ -4148,7 +3553,7 @@
 
     function isMountedKeyAtBottom(key: string): boolean {
         if (!scrollContainer) return true
-        const element = drawnRow(key)
+        const element = mountedElements.get(key)
         if (!element) return false
         return element.getBoundingClientRect().top <= scrollContainer.getBoundingClientRect().bottom + 100
     }
@@ -4158,16 +3563,12 @@
     }
 
     function checkIfAtBottom(): boolean {
-        if (scrollContainer && liveReplyElement && !chatTail.childElementCount) {
-            return liveReplyElement.getBoundingClientRect().top <= scrollContainer.getBoundingClientRect().bottom + 100
-        }
         const sourceSnapshot = currentSourceSnapshot()
         const totalMessages = currentMessageCount(sourceSnapshot)
         if (!scrollContainer || totalMessages === 0) return true
         const latestKey = currentMessageKey(totalMessages - 1, sourceSnapshot)
         if (latestKey === undefined) return false
-        // While the rows of a commit are read, the list still shows the last row under its key from before.
-        return isMountedKeyAtBottom(mountedElements.has(latestKey) ? latestKey : lastMountedSourceTailKey ?? latestKey)
+        return isMountedKeyAtBottom(latestKey)
     }
 
     async function waitForLayout(): Promise<void> {
@@ -4366,10 +3767,6 @@
     }
 
     export async function jumpToLatestMessage(): Promise<void> {
-        if (liveReplyElement) {
-            await jumpToBottom()
-            return
-        }
         hasNewUnreadMessage = false
         endRowReleaseHold()
         const totalMessages = currentMessageCount()
@@ -4468,96 +3865,61 @@
         const rows: ChatViewportRowBounds[] = []
         for (const element of mountedElements.values()) {
             const index = Number(element.dataset.chatViewportIndex)
-            if (!element.isConnected || !Number.isInteger(index) || element === liveCover?.stored) continue
+            if (!element.isConnected || !Number.isInteger(index)) continue
             const rect = element.getBoundingClientRect()
             rows.push({ index, top: rect.top, bottom: rect.bottom })
         }
         const startOffset = hasConversationStart() ? 1 : 0
-        const storedRowCount = currentMessageCount() + startOffset
-        const liveElement = liveReplyElement
-        const liveIndex = visibleLiveReplyId === undefined ? storedRowCount : liveReplyIndex + startOffset
-        if (liveElement) {
-            const rect = liveElement.getBoundingClientRect()
-            for (const row of rows) if (row.index >= liveIndex) row.index += 1
-            rows.push({ index: liveIndex, top: rect.top, bottom: rect.bottom })
-        }
         const target = resolveChatViewportStep(
             rows,
             containerRect.top,
             containerRect.bottom - bottomInset,
-            storedRowCount + (liveElement ? 1 : 0),
+            currentMessageCount() + startOffset,
             direction,
         )
         if (target.kind === 'top') return jumpToTop()
         if (target.kind === 'bottom') return jumpToBottom()
         const options = { align: target.align, bottomInset }
-        if (liveElement && target.index === liveIndex) {
-            initialLatestFollow = false
-            if (currentPendingJump()) {
-                navigationGeneration += 1
-                pendingJump = null
-                cancelStaleRowMountWaiters()
-            }
-            pendingReturn = null
-            releasePlace()
-            scrollRowIntoView(liveElement, options)
-            notePosition()
-            takePlace()
-            return Promise.resolve(true)
-        }
-        const index = liveElement && target.index > liveIndex ? target.index - 1 : target.index
-        return index < startOffset
+        return target.index < startOffset
             ? jumpToConversationStartRow(options)
-            : jumpTo(index - startOffset, options)
+            : jumpTo(target.index - startOffset, options)
     }
 
     let previousLength = 0
-    let previousStoredLength = 0
     let previousConversationIdentity: string | null = null
 
     $effect(() => {
         void $ReloadChatPointer
         if (!imagesReady && !hasRenderedChat) return
-        const liveId = visibleLiveReplyId
         const wasAtBottom = pendingSourceWasAtBottom ?? checkIfAtBottom()
         pendingSourceWasAtBottom = null
         reconcileViewport()
-        // Scrolling draws the greeting outside of this effect, which has to follow what the greeting shows all the same.
-        if (currentCharacter) conversationStartSignature(0)
         const conversationIdentity = currentConversationHandoffIdentity()
         const isSameChat = conversationIdentity === previousConversationIdentity
-        const storedTotalMessages = currentMessageCount()
-        const totalMessages = storedTotalMessages + (liveId ? 1 : 0)
+        const totalMessages = currentMessageCount()
         if (isSameChat && totalMessages > previousLength) {
             const snapshot = currentSourceSnapshot()
-            const storedTail = snapshot ? snapshot.rowAt(storedTotalMessages - 1)?.message : messages?.at(-1)
-            // The stored row of the live reply can be counted before it loads.
-            const lastMessage: Pick<Message, 'role' | 'chatId'> | undefined = liveId && (storedTail || storedTotalMessages === previousStoredLength)
-                ? { role: 'char' } : storedTail
+            const lastMessage = snapshot
+                ? snapshot.rowAt(totalMessages - 1)?.message
+                : messages?.at(-1)
             if (snapshot && !lastMessage) {
                 pendingSourceWasAtBottom = wasAtBottom
                 previousConversationIdentity = conversationIdentity
                 return
             }
             if (lastMessage?.role === 'char' && DBState.db.autoScrollToNewMessage) {
-                // The list goes along with a reply that is still written, unless its reader is above the end.
-                const isWritten = liveId !== undefined || isStreamedReply(currentCharacter?.chaId, currentChatId, lastMessage.chatId) ||
-                    untrack(() => !!currentCharacter?.chats?.[currentCharacter.chatPage]?.isStreaming)
-                // A chat that goes back to its place above the end is not there yet.
-                const isReturning = pendingReturn !== null
-                if ((wasAtBottom && !isReturning && !isWritten) || DBState.db.alwaysScrollToNewMessage) {
+                if (wasAtBottom || DBState.db.alwaysScrollToNewMessage) {
                     if (autoScrollTimer) clearTimeout(autoScrollTimer)
                     autoScrollTimer = setTimeout(() => {
                         autoScrollTimer = null
                         void jumpToLatestMessage()
                     }, 700)
-                } else if (isReturning || scrollPosition() <= -1) {
+                } else {
                     hasNewUnreadMessage = true
                 }
             }
         }
         previousLength = totalMessages
-        previousStoredLength = storedTotalMessages
         previousConversationIdentity = conversationIdentity
     })
 
@@ -4570,14 +3932,11 @@
             if (scrollContainer) resizeObserver.observe(scrollContainer, { box: 'border-box' })
         }
         reconcileViewport()
-        const containers = rowContainers()
-        for (const container of containers) {
-            container.addEventListener('focusin', handleFocusIn)
-            container.addEventListener('focusout', handleFocusOut)
-            container.addEventListener('play', handleMediaPlay, true)
-            container.addEventListener('pause', handleMediaStop, true)
-            container.addEventListener('ended', handleMediaStop, true)
-        }
+        chatBody.addEventListener('focusin', handleFocusIn)
+        chatBody.addEventListener('focusout', handleFocusOut)
+        chatBody.addEventListener('play', handleMediaPlay, true)
+        chatBody.addEventListener('pause', handleMediaStop, true)
+        chatBody.addEventListener('ended', handleMediaStop, true)
         scrollContainer?.addEventListener('scroll', handleScrollEvent)
         scrollContainer?.addEventListener('wheel', handleUserScrollIntent, {
             passive: true,
@@ -4599,13 +3958,11 @@
         const unsubscribeProfile = subscribeRuntimePerformanceProfile(() => reconcileViewport())
         return () => {
             unsubscribeProfile()
-            for (const container of containers) {
-                container.removeEventListener('focusin', handleFocusIn)
-                container.removeEventListener('focusout', handleFocusOut)
-                container.removeEventListener('play', handleMediaPlay, true)
-                container.removeEventListener('pause', handleMediaStop, true)
-                container.removeEventListener('ended', handleMediaStop, true)
-            }
+            chatBody.removeEventListener('focusin', handleFocusIn)
+            chatBody.removeEventListener('focusout', handleFocusOut)
+            chatBody.removeEventListener('play', handleMediaPlay, true)
+            chatBody.removeEventListener('pause', handleMediaStop, true)
+            chatBody.removeEventListener('ended', handleMediaStop, true)
             scrollContainer?.removeEventListener('scroll', handleScrollEvent)
             scrollContainer?.removeEventListener('wheel', handleUserScrollIntent)
             scrollContainer?.removeEventListener('touchmove', handleUserScrollIntent)
@@ -4695,23 +4052,6 @@
         </button>
     </div>
 {/if}
-<div
-    class="flex flex-col-reverse"
-    bind:this={chatTail}
-></div>
-<!-- An item keeps its last value, which a script can ask of the row after the reply ended and before the row is gone. -->
-{#each liveRowDisplay ? [liveRowDisplay] : [] as row (row.message.chatId)}
-    <div
-        class="chat-message-container"
-        class:is-latest-chat-row={row.index >= (visibleLiveReplyId === undefined ? liveStoredCount - 1 : liveStoredCount)}
-        data-native-live-reply={row.message.chatId}
-        data-chat-index={row.index}
-        style:overflow-anchor="none"
-        bind:this={liveReplyElement}
-    >
-        <Chat {...liveChatProps(row.index, row.message)} />
-    </div>
-{/each}
 <div
     class="flex flex-col-reverse"
     bind:this={chatBody}

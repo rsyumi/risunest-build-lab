@@ -269,7 +269,7 @@ impl PersistentStore {
         staging: &str,
         staged_source: bool,
     ) -> StoreResult<Option<i64>> {
-        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
+        let tx = self.connection.transaction()?;
         super::commit::validate_replace_commit(&tx, staging, None)?;
         let prior: Option<String> = tx
             .query_row(

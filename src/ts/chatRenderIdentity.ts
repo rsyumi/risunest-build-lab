@@ -1,14 +1,7 @@
 import type { Message } from './storage/database.svelte'
-import { isStoredMessageRow } from './storage/selectedConversationLifecycle'
 
-function scopedKey(scope: string, kind: 'chat' | 'legacy' | 'position', value: string): string {
+function scopedKey(scope: string, kind: 'chat' | 'legacy', value: string): string {
     return `${scope.length}:${scope}|${kind}:${value.length}:${value}`
-}
-
-// Null denotes a malformed row. A stored message object can lack an ID.
-function storedChatId(message: Message): string | undefined | null {
-    if (!isStoredMessageRow(message)) return null
-    return typeof message.chatId === 'string' ? message.chatId : undefined
 }
 
 export class ChatRenderIdentitySequence {
@@ -63,10 +56,10 @@ export class ChatRenderIdentityRegistry {
             return new ChatRenderIdentitySequence(this.registeredKeys)
         }
 
-        const suffixIds: Array<string | undefined | null> = []
+        const suffixIds: Array<string | undefined> = []
         const suffixIdCounts = new Map<string, number>()
         for (let index = previousLength; index < messages.length; index++) {
-            const chatId = storedChatId(messages[index])
+            const chatId = messages[index].chatId
             suffixIds.push(chatId)
             if (chatId) suffixIdCounts.set(chatId, (suffixIdCounts.get(chatId) ?? 0) + 1)
         }
@@ -79,10 +72,6 @@ export class ChatRenderIdentityRegistry {
             for (let offset = 0; offset < suffixIds.length; offset++) {
                 const message = messages[previousLength + offset]
                 const chatId = suffixIds[offset]
-                if (chatId === null) {
-                    nextKeys.push(scopedKey(scope, 'position', String(previousLength + offset)))
-                    continue
-                }
                 const occurrence = objectOccurrences.get(message) ?? 0
                 const existingLegacyKey = this.existingLegacyKey(scope, message, occurrence)
                 if (chatId) this.registeredIdCounts.set(chatId, 1)
@@ -109,7 +98,7 @@ export class ChatRenderIdentityRegistry {
     }
 
     private rebuild(scope: string, messages: readonly Message[]): ChatRenderIdentitySequence {
-        const messageIds = messages.map(storedChatId)
+        const messageIds = messages.map((message) => message.chatId)
         const idCounts = new Map<string, number>()
         for (const chatId of messageIds) {
             if (chatId) idCounts.set(chatId, (idCounts.get(chatId) ?? 0) + 1)
@@ -128,7 +117,6 @@ export class ChatRenderIdentityRegistry {
         }
         const keys = messages.map((message, index) => {
             const chatId = messageIds[index]
-            if (chatId === null) return scopedKey(scope, 'position', String(index))
             const occurrence = objectOccurrences.get(message) ?? 0
             const existingLegacyKey = this.existingLegacyKey(scope, message, occurrence)
             const issuedChatIdentity = chatId
@@ -231,8 +219,6 @@ export interface ChatRenderSignatureInput {
     displayName: string
     parserCharacter: ChatParserCharacterDependencies | null
     parserCharacterStamp: string | null
-    /** The custom chat HTML that is prepared for the row before it is shown. */
-    layoutSource?: string
 }
 
 export interface ChatRenderSignature {
@@ -259,7 +245,6 @@ export interface ChatRenderSignature {
     displayName: string
     parserCharacter: ChatParserCharacterDependencies | null
     parserCharacterStamp: string | null
-    layoutSource?: string
 }
 
 const PARSER_STRING_CACHE_MIN_LENGTH = 256
@@ -386,7 +371,6 @@ export function createChatRenderSignature(input: ChatRenderSignatureInput): Chat
         displayName: input.displayName,
         parserCharacter: input.parserCharacter,
         parserCharacterStamp: input.parserCharacterStamp,
-        layoutSource: input.layoutSource,
     }
 }
 
@@ -431,7 +415,6 @@ export function areChatRenderSignaturesEqual(
         && left.displayName === right.displayName
         && sameParserCharacter(left.parserCharacter, right.parserCharacter)
         && left.parserCharacterStamp === right.parserCharacterStamp
-        && left.layoutSource === right.layoutSource
 }
 
 /** The caller must keep the same row and conversation owner. */
@@ -451,7 +434,6 @@ export function canRefreshChatRenderInPlace(
                 displayName: right.displayName,
                 parserCharacter: right.parserCharacter,
                 parserCharacterStamp: right.parserCharacterStamp,
-                layoutSource: right.layoutSource,
                 liveTailLengthRevision: right.liveTailLengthRevision,
                 reloadPointer: right.reloadPointer,
                 globalReloadPointer: right.globalReloadPointer,

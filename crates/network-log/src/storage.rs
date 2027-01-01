@@ -425,25 +425,17 @@ impl Store {
             return Err("invalid-network-log-query".into());
         }
         let settings = self.settings()?;
-        let both = "SELECT * FROM recent.records UNION ALL SELECT * FROM main.records";
-        // The ID is in the record's JSON: an earlier app inserts rows without column names, so the table keeps its columns.
-        let reply = match query.replies {
-            Replies::Any => "1",
-            Replies::All => "json_extract(detail,'$.replyId') IS NOT NULL",
-        };
         let tables = if query.retained {
             "SELECT * FROM main.records".into()
-        } else if matches!(query.replies, Replies::Any) {
-            format!("SELECT * FROM ({both}) ORDER BY started DESC,id DESC LIMIT {}", settings.recent_count)
         } else {
-            both.into()
+            format!("SELECT * FROM (SELECT * FROM recent.records UNION ALL SELECT * FROM main.records) ORDER BY started DESC,id DESC LIMIT {}", settings.recent_count)
         };
         let status = match query.status.as_str() {
             "error" => "(status>=400 OR state='error' OR state='incomplete')",
             "active" => "state='active'",
             _ => "1",
         };
-        let mut stmt = self.db.prepare(&format!("SELECT detail FROM ({tables}) WHERE instr(lower(url||' '||source),lower(?1))>0 AND {status} AND {reply} ORDER BY started DESC,id DESC LIMIT 51 OFFSET ?2")).map_err(err)?;
+        let mut stmt = self.db.prepare(&format!("SELECT detail FROM ({tables}) WHERE instr(lower(url||' '||source),lower(?1))>0 AND {status} ORDER BY started DESC,id DESC LIMIT 51 OFFSET ?2")).map_err(err)?;
         let rows = stmt
             .query_map(params![query.search, query.offset], |r| {
                 r.get::<_, String>(0)

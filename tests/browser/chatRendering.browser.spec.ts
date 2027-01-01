@@ -97,63 +97,15 @@ test('replacing tall rows with gaps preserves range, retained controls and their
     expect(result.focus).toBe(true)
 })
 
-test('a pending message lays out its content and loads lazy images without exposing its controls', async ({ page }) => {
-    await page.route('**/synthetic-lazy-*', route => route.fulfill({
-        contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"/>',
-    }))
-    await page.goto('/chatRendering.html')
-    await page.evaluate(() => {
-        const list = document.querySelector<HTMLElement>('#fixture')!
-        list.style.cssText = 'display:flex;flex-direction:column'
-        const row = document.createElement('div')
-        row.className = 'chat-message-container'
-        // The second image is below the height reserved while scrolling.
-        row.style.cssText = 'min-height:100px;flex-basis:100px'
-        row.dataset.chatHeightPending = 'true'
-        row.dataset.chatMeasuringContent = 'true'
-        row.innerHTML = `
-            <img loading="lazy" src="/synthetic-lazy-top" style="display:block">
-            <p style="height:330px;margin:0">Text before the next image</p>
-            <img loading="lazy" src="/synthetic-lazy-bottom" style="display:block">
-            <button style="display:block;visibility:visible;width:100px;height:300px">Test</button>
-        `
-        list.append(row)
-    })
-    await expect.poll(() => page.locator('#fixture img').evaluateAll(images =>
-        images.map(img => (img as HTMLImageElement).naturalHeight))).toEqual([80, 80])
-    const result = await page.evaluate(() => {
-        const row = document.querySelector<HTMLElement>('#fixture .chat-message-container')!
-        const button = row.querySelector('button')!
-        function inspect() {
-            const { height } = row.getBoundingClientRect()
-            button.focus({ preventScroll: true })
-            const focused = document.activeElement === button
-            button.blur()
-            const hits = Array.from(row.children, child => {
-                const { left, top } = child.getBoundingClientRect()
-                return row.contains(document.elementFromPoint(left + 10, top + 10))
-            })
-            return { height, focused, hits }
-        }
-        const pending = inspect()
-        delete row.dataset.chatHeightPending
-        row.style.removeProperty('flex-basis')
-        row.style.removeProperty('min-height')
-        return { pending, ready: inspect() }
-    })
-    expect(result.pending).toEqual({ height: 100, focused: false, hits: [false, false, false, false] })
-    expect(result.ready).toEqual({ height: 790, focused: true, hits: [true, true, true, true] })
-})
-
 test('rows measuring their content lay out content-visibility: auto content and keep its size when it is skipped', async ({ page }) => {
     await page.goto('/chatRendering.html')
     const result = await page.evaluate(async () => {
         const frames = async (count: number) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve())) }
         const style = document.createElement('style')
-        style.textContent = '.chat-message-container .authored-cv { content-visibility:auto!important; contain-intrinsic-block-size:auto 500px; min-block-size:250px; contain:layout style paint }'
+        style.textContent = '.authored-cv { content-visibility:auto; contain-intrinsic-block-size:auto 500px; min-block-size:250px; contain:layout style paint }'
         document.head.append(style)
         const body = (lines: number) => '<p style="margin:0;height:20px">line</p>'.repeat(lines)
-        document.querySelector('#fixture')!.innerHTML = '<div id="scroller" style="height:600px;width:600px;overflow:auto;display:flex;flex-direction:column-reverse"></div>'
+        document.querySelector('#fixture')!.innerHTML = '<div id="scroller" style="height:800px;width:600px;overflow:auto;display:flex;flex-direction:column-reverse"></div>'
         const scroller = document.querySelector<HTMLElement>('#scroller')!
         const row = (id: string, html: string, measuring = false) => {
             const element = document.createElement('div')
@@ -168,39 +120,24 @@ test('rows measuring their content lay out content-visibility: auto content and 
         // Column-reverse: the first children sit at the bottom, in view; the rest are far above it.
         const near = {
             plain: row('near-plain', body(10)),
-            textOnlyNear: row('near-text', '<article style="content-visibility:auto">text</article>', true),
             rendered: row('near-rendered', `<article class="authored-cv">${body(10)}</article>`),
             hidden: row('near-hidden', `<details><summary>s</summary>${body(10)}</details><div style="display:none">${body(5)}</div><div hidden="until-found">${body(5)}</div><div style="content-visibility:hidden">${body(5)}</div>`),
             contents: row('near-contents', `<div style="display:contents">${body(5)}</div>`),
         }
         const far = {
-            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto"><aside style="content-visibility:hidden">${body(10)}</aside>`, true),
-            textOnly: row('far-text', '<article style="content-visibility:auto;contain-intrinsic-height:500px;line-height:20px">text</article>', true),
+            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto">`, true),
             unmeasured: row('far-unmeasured', `<article class="authored-cv">${body(80)}</article>`),
             wrapped: row('far-wrapped', `<div style="display:contents"><article class="authored-cv">${body(80)}</article></div>`),
         }
-        scroller.append(near.textOnlyNear, near.plain, near.rendered, near.hidden, near.contents, spacer(12000), far.measured, far.textOnly, spacer(6000), far.unmeasured, spacer(6000), far.wrapped)
-        window.chatRendering.measureAutoContent([near.textOnlyNear, far.measured, far.textOnly])
+        scroller.append(near.plain, near.rendered, near.hidden, near.contents, spacer(12000), far.measured, spacer(6000), far.unmeasured, spacer(6000), far.wrapped)
         await frames(3)
         const height = (element: HTMLElement) => element.getBoundingClientRect().height
         const measuring = height(far.measured)
-        const textHeight = height(far.textOnly)
         const authoredImage = getComputedStyle(far.measured.querySelector('img')!).contentVisibility
-        window.chatRendering.finishContentMeasurement(far.measured)
-        window.chatRendering.finishContentMeasurement(far.textOnly)
-        window.chatRendering.finishContentMeasurement(near.textOnlyNear)
-        // Wait for the initial visible event before measuring the same box again.
-        while (window.chatRendering.hasSkippedAutoContent(near.textOnlyNear)) await frames(1)
-        scroller.style.width = '400px'
-        near.textOnlyNear.dataset.chatMeasuringContent = 'true'
-        window.chatRendering.measureAutoContent([near.textOnlyNear])
-        height(near.textOnlyNear)
-        window.chatRendering.finishContentMeasurement(near.textOnlyNear)
+        delete far.measured.dataset.chatMeasuringContent
         await frames(3)
         return {
             measuring,
-            textHeight,
-            textPlaceholder: height(far.textOnly),
             authoredImage,
             afterWindow: height(far.measured),
             unmeasured: height(far.unmeasured),
@@ -208,12 +145,10 @@ test('rows measuring their content lay out content-visibility: auto content and 
         }
     })
     expect(result.measuring).toBe(1600)
-    expect(result.textHeight).toBe(20)
-    expect(result.textPlaceholder).toBe(500)
     expect(result.authoredImage).toBe('auto')
     expect(result.afterWindow).toBe(1600)
     expect(result.unmeasured).toBe(500)
-    expect(result.skipped).toEqual({ plain: false, textOnlyNear: false, rendered: false, hidden: false, contents: false, measured: true, textOnly: true, unmeasured: true, wrapped: true })
+    expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, contents: false, measured: true, unmeasured: true, wrapped: true })
 })
 
 test('cached, authored, responsive and unsupported images retain their own sizing', async ({ page }) => {
