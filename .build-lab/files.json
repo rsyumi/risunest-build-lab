@@ -6681,8 +6681,8 @@
     {
       "path": "crates/lua-box/c/shim.c",
       "mode": "100644",
-      "bytes": 8815,
-      "sha256": "c1f4a92cc08a7b7347b53a0f110b12589988f82c68ed11fa81245051a16b56a4"
+      "bytes": 8920,
+      "sha256": "f03df6c6cbbaefcbc20c52624423988d6ea83d222bb2a19269dbb7b3761e3684"
     },
     {
       "path": "crates/lua-box/c/shim.h",
@@ -6711,8 +6711,8 @@
     {
       "path": "crates/lua-box/guest/src/lib.rs",
       "mode": "100644",
-      "bytes": 10547,
-      "sha256": "cc7354399e01c399383268316e6d7e749a56fe9b7cce94df4d979539b45a658b"
+      "bytes": 10681,
+      "sha256": "14ea702addffd3f36c7cb6d434cd53b559074d6860afa8b6705ca893091b85cf"
     },
     {
       "path": "crates/lua-box/make-guest.sh",
@@ -6777,8 +6777,8 @@
     {
       "path": "crates/lua-engine/src/text.rs",
       "mode": "100644",
-      "bytes": 8345,
-      "sha256": "9d901fb69262d01308706c7bbfb6757938f90d9282adce720821e3f03aa106e7"
+      "bytes": 10815,
+      "sha256": "229bb1e6c5bd2868b5b6e70d7bdbef0c371e2967f84d2f33d02966a3e8d59939"
     },
     {
       "path": "crates/lua-engine/src/value.rs",
@@ -7239,8 +7239,8 @@
     {
       "path": "crates/lua-wire/src/lib.rs",
       "mode": "100644",
-      "bytes": 8078,
-      "sha256": "5bb576a6623f99a964b92ef40d2a9f4c71fc8e733e300d591ba63423a6c4abd4"
+      "bytes": 8501,
+      "sha256": "83659acac6c998e8d3e532c6c56a009140ea5c63348cefe4aa03ed9418831c06"
     },
     {
       "path": "crates/lua-wire/src/tests.rs",
@@ -37386,8 +37386,8 @@
     {
       "path": ".github/workflows/lua-box-check.yml",
       "mode": "100644",
-      "bytes": 1644,
-      "sha256": "77408333ea913571b9479f5e7fd72b29316565f926051e79844d02cb1bb2db0e",
+      "bytes": 1613,
+      "sha256": "428dc78f31b983486ee7325b7b2fde4ad7328e5ad6dba4cd303804bb4eeb1a5a",
       "reason": "private-control-or-generated"
     },
     {

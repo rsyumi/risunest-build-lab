@@ -47,6 +47,9 @@ fn message<'t>(space: &mut Vec<u8>, write: impl Fn(&mut Writer<'t, '_>)) -> usiz
     }
 }
 
+/// Reads what the app sent. The app is the one that this guest need not be careful with.
+fn sent(message: &[u8]) -> Reader<'_> { unsafe { Reader::trusted(message) } }
+
 /// Asks the app and reads its answer, or gives `None` when there is no memory for that.
 fn ask<'t, T>(id: u32, write: impl Fn(&mut Writer<'t, '_>), read: impl FnOnce(&mut Reader<'_>) -> Read<T>) -> Option<T> {
     // A question inside another has its own space, since the app may still have to answer the first one.
@@ -55,11 +58,11 @@ fn ask<'t, T>(id: u32, write: impl Fn(&mut Writer<'t, '_>), read: impl FnOnce(&m
     let asked = message(&mut space, write);
     let count = unsafe { box_host(id, space.as_ptr(), asked, space.as_mut_ptr(), space.len()) };
     let answer = if count <= space.len() {
-        Reader::whole(&space[..count]).finish(read)
+        sent(&space[..count]).finish(read)
     } else {
         let mut long = empty(count)?;
         unsafe { box_take(long.as_mut_ptr(), count); long.set_len(count); }
-        Reader::whole(&long).finish(read)
+        sent(&long).finish(read)
     };
     if space.capacity() <= KEPT { QUESTION.set(space); }
     Some(answer.expect("an answer of the app"))
@@ -178,7 +181,7 @@ pub extern "C" fn box_call(work: u32, count: usize) -> u64 {
     assert!(count <= space.capacity(), "a message of the app");
     // The app has written all of it.
     unsafe { space.set_len(count) };
-    let read = Reader::whole(&space);
+    let read = sent(&space);
     match work {
         operation::OPEN => { let done = open(read.finish(Opening::read).expect("an opening")); answer(done, |out, done| wire::put_answer(out, done, |_, ()| ())) }
         operation::RUN => { let done = run(read.finish(Running::read).expect("a call")); answer(done, |out, done| wire::put_answer(out, done, wire::put_outcome)) }
@@ -191,7 +194,7 @@ pub extern "C" fn box_call(work: u32, count: usize) -> u64 {
             MESSAGE.set(space);
             more
         }
-        operation::TEXT => sink(|sink| sink.text(std::str::from_utf8(&space).expect("the text of a chat"))),
+        operation::TEXT => sink(|sink| sink.text(unsafe { std::str::from_utf8_unchecked(&space) })),
         _ => panic!("unknown work"),
     }
 }

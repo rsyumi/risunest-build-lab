@@ -86,15 +86,21 @@ impl<'t, 's> Writer<'t, 's> {
 
 /// Reads a message, and the memory its writer pointed into. Before it makes a value it takes the bytes of that value from
 /// its room, and asks for more when the room is used up.
-pub struct Reader<'a> { bytes: &'a [u8], memory: &'a [u8], room: usize, more: Option<&'a dyn Fn(usize) -> Option<usize>> }
+pub struct Reader<'a> { bytes: &'a [u8], memory: &'a [u8], room: usize, more: Option<&'a dyn Fn(usize) -> Option<usize>>, trusted: bool }
 
 impl<'a> Reader<'a> {
     /// A message whose texts are all in it. What it becomes is not bounded.
-    pub fn whole(bytes: &'a [u8]) -> Self { Self { bytes, memory: &[], room: usize::MAX, more: None } }
+    pub fn whole(bytes: &'a [u8]) -> Self { Self { bytes, memory: &[], room: usize::MAX, more: None, trusted: false } }
+
+    /// As [`Reader::whole`], without a look at the texts.
+    ///
+    /// # Safety
+    /// A [`Writer`] wrote the message, so its texts are UTF-8.
+    pub unsafe fn trusted(bytes: &'a [u8]) -> Self { Self { trusted: true, ..Self::whole(bytes) } }
 
     /// `more` gets the bytes that are missing and gives as many or more, or `None`, which ends the reading.
     pub fn pointing(bytes: &'a [u8], memory: &'a [u8], more: &'a dyn Fn(usize) -> Option<usize>) -> Self {
-        Self { bytes, memory, room: 0, more: Some(more) }
+        Self { bytes, memory, room: 0, more: Some(more), trusted: false }
     }
 
     fn take(&mut self, count: usize) -> Read<&'a [u8]> {
@@ -144,7 +150,11 @@ impl<'a> Reader<'a> {
 
     /// Bytes as they lie there, without a copy.
     pub fn bytes(&mut self) -> Read<&'a [u8]> { self.part(1) }
-    pub fn str(&mut self) -> Read<&'a str> { std::str::from_utf8(self.bytes()?).map_err(|_| Malformed) }
+    pub fn str(&mut self) -> Read<&'a str> {
+        let bytes = self.bytes()?;
+        if self.trusted { return Ok(unsafe { std::str::from_utf8_unchecked(bytes) }); }
+        std::str::from_utf8(bytes).map_err(|_| Malformed)
+    }
 
     pub fn owned_bytes(&mut self) -> Read<Vec<u8>> { let bytes = self.bytes()?; self.allocate(bytes.len(), 1)?; Ok(bytes.to_vec()) }
     pub fn text(&mut self) -> Read<String> { let text = self.str()?; self.allocate(text.len(), 1)?; Ok(text.to_owned()) }

@@ -1,4 +1,5 @@
 //! JS strings and numbers as Wasmoon passes them, and the texts of errors.
+use std::borrow::Cow;
 
 /// The bytes Wasmoon's `lua_pushstring` receives for a JS string: Emscripten 3.1 `stringToUTF8Array`, which pairs
 /// any surrogate unit with the unit after it (0 past the end), then the C string ends at the first NUL byte.
@@ -7,10 +8,21 @@ pub fn js_string_bytes(units: &[u16]) -> Vec<u8> { emscripten_utf8(units, true) 
 /// The bytes Wasmoon's `loadString` compiles for a JS string: those of [`js_string_bytes`] without the end at a NUL.
 pub fn js_source_bytes(units: &[u16]) -> Vec<u8> { emscripten_utf8(units, false) }
 
+const STRETCH: usize = 8;
+
 fn emscripten_utf8(units: &[u16], until_nul: bool) -> Vec<u8> {
     let mut output = Vec::with_capacity(units.len());
     let mut index = 0;
     while index < units.len() {
+        // Most texts are ASCII over long stretches.
+        while let Some(block) = units.get(index..index + STRETCH).filter(|block| (1..0x80).contains(&block[0])) {
+            if block.iter().fold(false, |other, unit| other | (unit.wrapping_sub(1) > 126)) { break; }
+            let mut bytes = [0; STRETCH];
+            for (byte, unit) in bytes.iter_mut().zip(block) { *byte = *unit as u8; }
+            output.extend_from_slice(&bytes);
+            index += STRETCH;
+        }
+        if index == units.len() { break; }
         let mut point = units[index] as u32;
         if (0xd800..=0xdfff).contains(&point) {
             index += 1;
@@ -31,14 +43,32 @@ fn emscripten_utf8(units: &[u16], until_nul: bool) -> Vec<u8> {
     output
 }
 
+fn utf16(text: &str) -> Vec<u16> {
+    let bytes = text.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len().div_ceil(3));
+    let mut index = 0;
+    while index < bytes.len() {
+        while let Some(block) = bytes.get(index..index + STRETCH).filter(|block| block.is_ascii()) {
+            let mut units = [0; STRETCH];
+            for (unit, byte) in units.iter_mut().zip(block) { *unit = u16::from(*byte); }
+            output.extend_from_slice(&units);
+            index += STRETCH;
+        }
+        let Some(character) = text[index..].chars().next() else { break };
+        output.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+        index += character.len_utf8();
+    }
+    output
+}
+
 /// The JS string Wasmoon reads from the bytes of a Lua string.
 // Only bytes owned by Lua, including its one trailing NUL, may be consulted. A short text that ends inside a character
 // makes Wasmoon read whatever follows; that character becomes U+FFFD here, as the end of a longer text does.
 pub fn js_string_units(bytes: &[u8]) -> Vec<u16> {
     let end = bytes.iter().position(|value| *value == 0).unwrap_or(bytes.len());
     if end > 16 {
-        let text = String::from_utf8_lossy(&bytes[..end]);
-        return text.strip_prefix('\u{feff}').unwrap_or(&text).encode_utf16().collect();
+        let text = std::str::from_utf8(&bytes[..end]).map_or_else(|_| String::from_utf8_lossy(&bytes[..end]), Cow::Borrowed);
+        return utf16(text.strip_prefix('\u{feff}').unwrap_or(&text));
     }
     let mut output = Vec::new();
     let mut position = 0;
@@ -156,7 +186,23 @@ pub fn diagnostic(error: &dyn std::fmt::Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{js_string_units, js_unchanged};
+    use super::{js_source_bytes, js_string_bytes, js_string_units, js_unchanged};
+
+    // A part is shorter than the stretches a long text is read in.
+    #[test]
+    fn a_long_text_reads_as_its_parts() {
+        let parts: [&[u16]; 8] = [&[0x7f], &[0x80], &[0x7ff], &[0xac00], &[0xfeff], &[0xd83e, 0xdd8a], &[0xd800, 0x79], &[0xdc00, 0xd83e]];
+        for (before, part, after) in (0..20).flat_map(|before| parts.map(|part| (before, part))).flat_map(|(before, part)| [0, 1, 7, 8, 17].map(|after| (before, part, after))) {
+            let units = [&vec![0x61; before], part, &vec![0x7a; after]].concat();
+            let bytes = [b"a".repeat(before), js_string_bytes(part), b"z".repeat(after)].concat();
+            assert_eq!(js_string_bytes(&units), bytes);
+            assert_eq!(js_source_bytes(&units), bytes);
+            if before > 0 { assert_eq!(js_string_units(&bytes), std::str::from_utf8(&bytes).unwrap().encode_utf16().collect::<Vec<_>>()); }
+            let ended = [&units[..], &[0], &[0x62; 9]].concat();
+            assert_eq!(js_string_bytes(&ended), bytes);
+            assert_eq!(js_source_bytes(&ended), [&bytes[..], b"\0bbbbbbbbb"].concat());
+        }
+    }
 
     // The copy an engine saves must be the text that the long way gives.
     #[test]

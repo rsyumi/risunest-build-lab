@@ -1,4 +1,8 @@
 /* Holds one instance of the guest, serves its imports and turns a trap into a result. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+/* For pthread_getattr_np. */
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
