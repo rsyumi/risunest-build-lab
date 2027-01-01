@@ -6651,8 +6651,8 @@
     {
       "path": "crates/lua-engine/src/lib.rs",
       "mode": "100644",
-      "bytes": 7958,
-      "sha256": "7d5511695a4c2b823d655cf9095db1fb9a786b99a34252f87c79d6c049f60fa4"
+      "bytes": 7789,
+      "sha256": "b6089a62a60f38f1d912079f58cda34d13faa3f78f6afda6f7614e0a7fa615e5"
     },
     {
       "path": "crates/lua-engine/src/text.rs",
@@ -6675,20 +6675,20 @@
     {
       "path": "crates/lua-engine/tests/contract/calls.rs",
       "mode": "100644",
-      "bytes": 13298,
-      "sha256": "8b86067b2008f752be05e8321a2e34ff3201f98501529e1641dd84f9bbf77678"
+      "bytes": 14249,
+      "sha256": "889db4f78617c2043182631895dbab66adb1af679a19c7e7eafa937676e6ef30"
     },
     {
       "path": "crates/lua-engine/tests/contract/functions.rs",
       "mode": "100644",
-      "bytes": 11079,
-      "sha256": "a639526fd07f176324e144ff54eddee81e2c7da13e2402b141b3bb41c8d2585b"
+      "bytes": 8856,
+      "sha256": "74ff7d60b74afea7a88aa8cc7831256e5a3fad3fec73e93af9489cf88dc33ccb"
     },
     {
       "path": "crates/lua-engine/tests/contract/mod.rs",
       "mode": "100644",
-      "bytes": 3889,
-      "sha256": "668185fa4d4767d78e826a5db86b026d9c5b82231d6bfe32b9e920c2cd294d46"
+      "bytes": 3855,
+      "sha256": "deba50165836a4dd3b4d6ea2ade2f8807b14e2a414219d73c9ac4cfb44cbe866"
     },
     {
       "path": "crates/lua-engine/tests/contract/promises.rs",
@@ -6735,8 +6735,8 @@
     {
       "path": "crates/lua-src-terminal/lua-5.4.9/lauxlib.c",
       "mode": "100644",
-      "bytes": 33972,
-      "sha256": "b1ef72f55c2d5288588ca1a74cac918de9e3a7b5f469a306092f9cf4054fa450"
+      "bytes": 34113,
+      "sha256": "aa87c72b84f098945650887254987e90c18fbbd6c2a7e1f811e989d688eb6699"
     },
     {
       "path": "crates/lua-src-terminal/lua-5.4.9/lauxlib.h",
@@ -6957,8 +6957,8 @@
     {
       "path": "crates/lua-src-terminal/lua-5.4.9/lrisu.c",
       "mode": "100644",
-      "bytes": 3357,
-      "sha256": "16fb51bf8e0e75d289fa73d0bd9845ea5be6104dd986ca07ff5abc163416dbfe"
+      "bytes": 3727,
+      "sha256": "2ad79b10f6da64e23ac0bd349539aa0aa37340315fc41b883da934bee7fe8ec7"
     },
     {
       "path": "crates/lua-src-terminal/lua-5.4.9/lrisu.h",
@@ -7029,8 +7029,8 @@
     {
       "path": "crates/lua-src-terminal/lua-5.4.9/lua.h",
       "mode": "100644",
-      "bytes": 16701,
-      "sha256": "2dce5a7100362bf045883171fca8141decde955eaf4563b52dc425159012df3a"
+      "bytes": 16746,
+      "sha256": "d3f668964fc65e7644ee3180a4e0b2752fbdbf8d7ddc010a5013d5b1e80e28c8"
     },
     {
       "path": "crates/lua-src-terminal/lua-5.4.9/luaconf.h",
@@ -8445,14 +8445,14 @@
     {
       "path": "crates/native-lua-experimental/src/engine.rs",
       "mode": "100644",
-      "bytes": 5812,
-      "sha256": "d6c7ebe9a852929d6cb990a28262d9ef85d5b08db59739994ca0d1da476b3861"
+      "bytes": 5465,
+      "sha256": "9247bdfe3934262f39f33646e47b747aa89036f71b6004be8f4331584747e17f"
     },
     {
       "path": "crates/native-lua-experimental/src/engine_tests.rs",
       "mode": "100644",
-      "bytes": 4923,
-      "sha256": "8e123ae5410549fbcdb4bf06d6bf08e088be1df09242f1b9a3c64003d4b2b8db"
+      "bytes": 4267,
+      "sha256": "fb2a2683e3fcdeaeea579cccfe8c3666cb2b0507620f9e50e0f6f678dcd95887"
     },
     {
       "path": "crates/native-lua-experimental/src/functions.rs",
@@ -8475,8 +8475,8 @@
     {
       "path": "crates/native-lua-experimental/src/lib.rs",
       "mode": "100644",
-      "bytes": 30582,
-      "sha256": "d0afd6a239385cd5106030cf306cf440ba035d6b581dcb36befc69458b27d0f6"
+      "bytes": 30350,
+      "sha256": "189f9cd50cb0bd5448ceb557d707efcb42aaef2af2b90e60e7bd0ac02cb13f79"
     },
     {
       "path": "crates/native-lua-experimental/src/scalar.rs",
@@ -8505,14 +8505,14 @@
     {
       "path": "crates/native-lua-experimental/src/wasmoon.rs",
       "mode": "100644",
-      "bytes": 10896,
-      "sha256": "74f250a6f997e6ff4c5cef81390f39e3482376c6a7451f9e20f74a4c239fcbd2"
+      "bytes": 10784,
+      "sha256": "54b22b3f05b25bd19e9f10cee8367e48f922e9f863a6035ac188a25bf1d738dc"
     },
     {
       "path": "crates/native-lua-experimental/src/wasmoon_prelude.lua",
       "mode": "100644",
-      "bytes": 37618,
-      "sha256": "1f5549a3cca05d61c5a285b424ea1598baeeaefbd07d5431a086a0bf57d3ad06"
+      "bytes": 36993,
+      "sha256": "225d1faa48c1ed792f18cc4c365e5faa42d163e3c9df540b788ff9eaa9a07015"
     },
     {
       "path": "crates/native-lua-experimental/tests/clock.rs",
@@ -16911,8 +16911,8 @@
     {
       "path": "src-tauri/src/native_script/lua_broken_engine_tests.rs",
       "mode": "100644",
-      "bytes": 14922,
-      "sha256": "705ebf7b4585c356984df43235c3967266b0aabbef65c1110d49f0a44b162b19"
+      "bytes": 13494,
+      "sha256": "ccd4b4e3c229fe1aad8eb93ca24fc557cedc67a24015392556a22079d3100b84"
     },
     {
       "path": "src-tauri/src/native_script/lua_display.rs",
@@ -16923,14 +16923,14 @@
     {
       "path": "src-tauri/src/native_script/lua_edit.rs",
       "mode": "100644",
-      "bytes": 155357,
-      "sha256": "c8661c5299329c0e24d1a97835daa1145ed184cb6fd7b15da626aa32352e94f3"
+      "bytes": 154592,
+      "sha256": "df8d604ba645f287555455235594f5072f2f47fe6f27bfd371495cef2e34dfce"
     },
     {
       "path": "src-tauri/src/native_script/lua_edit_tests.rs",
       "mode": "100644",
-      "bytes": 192359,
-      "sha256": "3d345a33d1499f6f210809b045bb450c4ba1d12be8481c69834cd3031d7634f9"
+      "bytes": 189237,
+      "sha256": "a75bed103869dd4b141725a902a3c853c24d6cad99cbabbbcb80c8899cf0e314"
     },
     {
       "path": "src-tauri/src/native_script/lua_engines.rs",
@@ -37548,8 +37548,8 @@
     {
       "path": "crates/lua-src-terminal/FORK.md",
       "mode": "100644",
-      "bytes": 1174,
-      "sha256": "89fa62a03bfb85de76418b0aeebeb72e7e48c91b33a5d06bcd45238fb12719b7",
+      "bytes": 1428,
+      "sha256": "e2a590bfc87e3f77fe02d183f94ec8f08084ab7c1256207078095586a145f9a6",
       "reason": "explanatory-document"
     },
     {
