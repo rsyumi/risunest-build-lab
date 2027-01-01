@@ -1,8 +1,0 @@
-[package]
-name = "lua-wall-wire"
-version = "0.0.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-risunest-native-lua-experimental = { path = "../../../crates/native-lua-experimental" }
