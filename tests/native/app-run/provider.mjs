@@ -63,7 +63,6 @@ export async function startProvider(answer) {
         const chunks = []
         for await (const chunk of request) chunks.push(chunk)
         if (request.method === 'OPTIONS') { response.writeHead(204, cors(request)); response.end(); return }
-        const at = Date.now()
         const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
         let text = Buffer.concat(chunks).toString('utf8')
         let body = null
@@ -72,7 +71,7 @@ export async function startProvider(answer) {
             if (size > 4e6) text = JSON.stringify(body)
         } catch { /* recorded as text */ }
         const path = new URL(request.url, 'http://app-run').pathname
-        const record = { at, path, streamed: body?.stream === true, body, text, size, headers: request.headers, closed: false, finished: false }
+        const record = { at: Date.now(), path, streamed: body?.stream === true, body, text, size, headers: request.headers, closed: false, finished: false }
         response.on('close', () => { record.closed = true; record.finished = response.writableFinished })
         requests.push(record)
         const json = (status, value) => {
@@ -143,7 +142,6 @@ export async function startProvider(answer) {
             response.end(`${choice({}, 'tool_calls')}data: [DONE]\n\n`)
             return
         }
-        record.sentAt = []
         for (let index = 0; index <= parts.length; index++) {
             if (index === reply.holdAfter) await held()
             if (index === reply.cutAfter) { await delay(200); response.destroy(); return }
@@ -152,7 +150,6 @@ export async function startProvider(answer) {
             await delay(reply.delayMs ?? 0)
             response.write(endpoint.event(parts[index]))
             record.sent = index + 1
-            record.sentAt.push(Date.now())
         }
         response.end(endpoint.end(reply))
     })

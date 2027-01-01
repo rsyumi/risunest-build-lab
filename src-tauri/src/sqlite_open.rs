@@ -4,15 +4,7 @@
 use rusqlite::{Connection, OpenFlags, Result, Transaction, TransactionBehavior};
 use std::path::Path;
 
-#[cfg(test)]
-thread_local! {
-    /// The databases that this thread has opened.
-    pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
-    #[cfg(test)]
-    OPENED.set(OPENED.get() + 1);
     let connection = Connection::open(sqlite_path(path.as_ref()))?;
     #[cfg(test)]
     crate::test_process::watch_commits(&connection);
@@ -20,20 +12,7 @@ pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
 }
 
 pub(crate) fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection> {
-    #[cfg(test)]
-    OPENED.set(OPENED.get() + 1);
     Connection::open_with_flags(sqlite_path(path.as_ref()), flags)
-}
-
-/// Whether the path of an open database names another file by now, or none. Windows keeps an open database in its place.
-pub(crate) fn has_moved(connection: &Connection) -> bool {
-    use rusqlite::ffi;
-    let mut moved: std::ffi::c_int = 0;
-    // SAFETY: the handle is open while `connection` is borrowed, and this file control writes one int.
-    unsafe {
-        ffi::sqlite3_file_control(connection.handle(), std::ptr::null(), ffi::SQLITE_FCNTL_HAS_MOVED, (&raw mut moved).cast());
-    }
-    moved != 0
 }
 
 /// A transaction that reads before it writes. It takes the write lock at its start: a transaction that has read

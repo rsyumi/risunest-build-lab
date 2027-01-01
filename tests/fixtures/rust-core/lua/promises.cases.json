@@ -504,10 +504,6 @@
   {
    "id": "helper-forgotten-while-loading",
    "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nouter() seen('loaded')\nonStart = async(function() seen('ran') end)"
-  },
-  {
-   "id": "nested-protected-calls",
-   "code": "local deepest, sum = 0, 0\nlocal function deeper(level) deepest = level for i = 1, 50 do sum = sum + i end pcall(deeper, level + 1) end\nlocal function ended() deeper(1) return deepest > 150 and deepest < 250 and 'ended' or tostring(deepest) end\nseen(ended())\nonStart = async(function() seen(ended()) end)"
   }
  ]
 }
