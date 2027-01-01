@@ -829,42 +829,6 @@
       "sha256": "be1eb23125c4917267b14bb10fd54d39616f9fe7884dc8250e09413ff4a9568b"
     },
     {
-      "path": "benchmarks/lua-wall/build-guest.sh",
-      "mode": "100755",
-      "bytes": 2267,
-      "sha256": "daf5299f7d19e1e2390c2ca18af8652d6db2332fe4f69239a533d1c3a79852a8"
-    },
-    {
-      "path": "benchmarks/lua-wall/guest/Cargo.lock",
-      "mode": "100644",
-      "bytes": 8708,
-      "sha256": "f2b2e13bec450c4ac3341f8d2862a18090b372be3c5ab3a5742e1f14f5475726"
-    },
-    {
-      "path": "benchmarks/lua-wall/guest/Cargo.toml",
-      "mode": "100644",
-      "bytes": 554,
-      "sha256": "763406a0c45211c456b388a1592355fed55ed71f2f16566c59b9a38b750404af"
-    },
-    {
-      "path": "benchmarks/lua-wall/guest/src/lib.rs",
-      "mode": "100644",
-      "bytes": 11469,
-      "sha256": "e4a08fa1d8d93d84574b752d43eaea225a6cdd70e0fcb8e82ab6ece5a50e2612"
-    },
-    {
-      "path": "benchmarks/lua-wall/wire/Cargo.toml",
-      "mode": "100644",
-      "bytes": 188,
-      "sha256": "d46711f5e0cef356ee155581a78e17281f88a2bb577d33786e5308b457694078"
-    },
-    {
-      "path": "benchmarks/lua-wall/wire/src/lib.rs",
-      "mode": "100644",
-      "bytes": 17167,
-      "sha256": "125956839773604fd454f19d710c1a2f1fe3be92f6bd3bc9bafa6af4481237e4"
-    },
-    {
       "path": "benchmarks/lua-wasm-containment/.gitignore",
       "mode": "100644",
       "bytes": 21,
@@ -17001,8 +16965,14 @@
     {
       "path": "src-tauri/src/native_tokenizer.rs",
       "mode": "100644",
-      "bytes": 70152,
-      "sha256": "ca3fc765384ea00be3d8ecad00f24c5e361f4ba0c6354be9de37d5325612edbc"
+      "bytes": 72996,
+      "sha256": "07ec2748d78e94560b9defe008d284e97c99b62907a98ef7cc9d837406072801"
+    },
+    {
+      "path": "src-tauri/src/native_tokenizer/kept_counts.rs",
+      "mode": "100644",
+      "bytes": 5560,
+      "sha256": "df1d75d43337ecefa02af901cee2d554e7141c37321c790d0305778f4052408c"
     },
     {
       "path": "src-tauri/src/network_log.rs",
@@ -18033,8 +18003,8 @@
     {
       "path": "src-tauri/src/platform_tls.rs",
       "mode": "100644",
-      "bytes": 14583,
-      "sha256": "4a6a1a9c3cbbb587af73fc686348b67079a1a380915cacf36e02f49588c14b55"
+      "bytes": 21750,
+      "sha256": "a3cabd434906527dd7088128d8b33c5d3ea880c17f2947681d36f01a3caffd3d"
     },
     {
       "path": "src-tauri/src/portable_backup/capture.rs",
