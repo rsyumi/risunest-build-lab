@@ -300,7 +300,7 @@ fn probe(name: &str) {
             runtime.dispose();
         }
         "cancel-loop" => {
-            let token = start(&mut runtime, "while true do end", Duration::from_secs(1));
+            let token = start(&mut runtime, "coroutine.yield(); while true do end", Duration::from_secs(1));
             assert_eq!(runtime.step(), Step::Suspended);
             token.cancel();
             assert_eq!(runtime.step(), Step::Terminal(Terminal::Cancelled));
@@ -373,6 +373,7 @@ fn probe(name: &str) {
         _ => {
             let source = match name {
                 "loop" => "while true do end",
+                "yield-loop" => "while true do coroutine.yield() end",
                 "coroutine" => "local c=coroutine.create(function() while true do end end); while true do coroutine.resume(c) end",
                 "nested-coroutine" => r#"
                     local outer=coroutine.create(function()
@@ -403,6 +404,13 @@ fn probe(name: &str) {
             let result = finish(&mut runtime);
             assert_eq!(result, Step::Terminal(Terminal::Deadline));
             assert!(runtime.start("return 1", duration, Cancellation::default()).is_err());
+            // The same script again, cancelled by another thread while it runs.
+            let mut cancelled = Runtime::new(Limits::default()).unwrap();
+            let token = start(&mut cancelled, source, Duration::from_secs(60));
+            let canceller = std::thread::spawn(move || { std::thread::sleep(duration); token.cancel(); });
+            assert_eq!(finish(&mut cancelled), Step::Terminal(Terminal::Cancelled));
+            canceller.join().unwrap();
+            cancelled.dispose();
             emit(json!({"phase":"dispose","case":name}));
             runtime.dispose();
         }

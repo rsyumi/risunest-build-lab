@@ -8,7 +8,7 @@ export const cases = [
     'retention', 'finite-coroutine-resume', 'finite-coroutine-wrap', 'finite-coroutine-nested',
     'sync-callbacks', 'await', 'await-reject', 'await-cancel', 'await-deadline',
     'non-yieldable-await', 'nested-await', 'cancel-loop', 'cancel-callback', 'compile-recovery', 'allocation', 'error-recovery', 'finite-finalizer',
-    'dispose-pending', 'churn', 'loop', 'coroutine', 'nested-coroutine', 'pcall', 'xpcall',
+    'dispose-pending', 'churn', 'loop', 'yield-loop', 'coroutine', 'nested-coroutine', 'pcall', 'xpcall',
     'gsub', 'gsub-catch', 'sort', 'metamethod', 'error-handler', 'close-handler',
     'gc-handler', 'dispose-finalizer', 'native-pattern',
     'empty-rep', 'table-move-range', 'table-insert-range', 'table-remove-range',

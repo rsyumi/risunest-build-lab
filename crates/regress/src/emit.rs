@@ -2,6 +2,7 @@
 
 use crate::bytesearch::{AsciiBitmap, ByteArraySet};
 use crate::codepointset::CodePointSet;
+use crate::first::ANY;
 use crate::insn::{CompiledRegex, Insn, LoopFields, MAX_BYTE_SEQ_LENGTH, MAX_CHAR_SET_LENGTH};
 use crate::ir;
 use crate::ir::Node;
@@ -159,14 +160,14 @@ impl Emitter {
         // Iterate over all alternatives but the last.
         for cps in priors.iter() {
             // Start with an alt jumping to the next string.
-            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0, starts: [ANY; 2] });
             self.emit_code_point_sequence(cps, icase);
             // On success, jump past the remaining alternatives.
             // On failure, the Alt resumes at the next alternative.
             jump_fixups.push(self.emit_insn_offset(Insn::Jump { target: 0 }));
             let next = self.next_offset(); // where the next alternative starts
             match self.get_insn(alt_idx) {
-                Insn::Alt { secondary } => *secondary = next,
+                Insn::Alt { secondary, .. } => *secondary = next,
                 _ => unreachable!("Instruction should be Alt"),
             }
         }
@@ -231,6 +232,8 @@ impl Emitter {
         }
 
         let mut stack = vec![Emitter::Node(node)];
+        // The groups around the node.
+        let mut open: Vec<u32> = Vec::new();
 
         while let Some(inst) = stack.pop() {
             match inst {
@@ -282,7 +285,7 @@ impl Emitter {
                     let exit = self.next_offset();
                     // Fix up our jump targets.
                     match self.get_insn(alt_instruction_index) {
-                        Insn::Alt { secondary } => *secondary = right_branch_index,
+                        Insn::Alt { secondary, .. } => *secondary = right_branch_index,
                         _ => panic!("Should be an Alt instruction"),
                     }
                     match self.get_insn(jump_instruction_index) {
@@ -290,7 +293,7 @@ impl Emitter {
                         _ => panic!("Should be a Jump instruction"),
                     }
                 }
-                Emitter::EndCaptureGroup { group } => self.emit_insn(Insn::EndCaptureGroup(group)),
+                Emitter::EndCaptureGroup { group } => { open.pop(); self.emit_insn(Insn::EndCaptureGroup(group)) }
                 Emitter::Node(node) => match node {
                     Node::Empty => {}
                     Node::Goal => self.emit_insn(Insn::Goal),
@@ -303,7 +306,7 @@ impl Emitter {
                     Node::Alt(left, right) => {
                         // Alternation is followed by the primary branch and has a jump to secondary
                         // branch. After primary branch, jump to the continuation.
-                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0, starts: [ANY; 2] });
                         stack.push(Emitter::NodeAltMiddle {
                             alt_instruction_index: alt_insn,
                             right_node: right,
@@ -369,6 +372,7 @@ impl Emitter {
                         let group = *id;
                         self.result.groups += 1;
                         self.group_names.push(name.as_deref().unwrap_or("").into());
+                        open.push(u32::from(group));
                         self.emit_insn(Insn::BeginCaptureGroup(group));
                         stack.push(Emitter::EndCaptureGroup { group });
                         stack.push(Emitter::Node(contents));
@@ -416,10 +420,11 @@ impl Emitter {
                     &Node::BackRef { group, icase } => {
                         debug_assert!(group >= 1, "Group should not be zero");
                         // -1 because \1 matches the first capture group, which has index 0.
-                        self.emit_insn(Insn::BackRef {
-                            group: group - 1,
-                            icase,
-                        })
+                        // Inside its own group a backreference is before the end of that group and matches nothing,
+                        // also in a later round of a loop.
+                        if !open.contains(&(group - 1)) {
+                            self.emit_insn(Insn::BackRef { group: group - 1, icase });
+                        }
                     }
 
                     Node::ByteSet(bytes) => self.emit_byte_set_insn(bytes),
@@ -481,7 +486,8 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
     let mut result = emitter.result;
     #[cfg(all(feature = "std", feature = "utf16"))]
     {
-        result.hints = crate::hints::SearchHints::new(&result.insns);
+        let starts = crate::first::set_starts(&mut result.insns, &result.brackets);
+        result.hints = crate::hints::SearchHints::new(&result.insns, starts);
     }
     // Populate group names, unless all are empty.
     debug_assert!(

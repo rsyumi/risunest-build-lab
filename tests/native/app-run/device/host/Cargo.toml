@@ -1,0 +1,15 @@
+[package]
+name = "app-run-host"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Runs the app checks on a phone that has no Node.js"
+
+[dependencies]
+rquickjs = { version = "=0.15.0", features = ["bindgen"] }
+sha2 = "0.10"
+
+[profile.release]
+strip = true
+
+[workspace]

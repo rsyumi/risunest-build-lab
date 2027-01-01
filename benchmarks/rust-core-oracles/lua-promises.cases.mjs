@@ -224,5 +224,12 @@ script('await-while-loading', `seen(show(answer('top'):await())) seen('loaded')\
 script('helper-while-loading', `${inner}\nlocal kept = inner(9):await() seen(show(kept))\nonStart = async(function() seen(show(kept)) end)`)
 script('helper-forgotten-while-loading', `${forgotten}\nouter() seen('loaded')\nonStart = async(function() seen('ran') end)`)
 
+// Nested protected calls end at the limit of nested C calls, in the top-level code and in a handler.
+script('nested-protected-calls', `local deepest, sum = 0, 0
+local function deeper(level) deepest = level for i = 1, 50 do sum = sum + i end pcall(deeper, level + 1) end
+local function ended() deeper(1) return deepest > 150 and deepest < 250 and 'ended' or tostring(deepest) end
+seen(ended())
+onStart = async(function() seen(ended()) end)`)
+
 writeFileSync(fileURLToPath(new URL('../../tests/fixtures/rust-core/lua/promises.cases.json', import.meta.url)),
     `${JSON.stringify({ schema: 1, cases }, null, 1)}\n`)

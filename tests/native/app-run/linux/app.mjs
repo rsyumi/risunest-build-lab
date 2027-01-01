@@ -38,7 +38,7 @@ export class LinuxApp extends AppleApp {
         this.launches += 1
         mkdirSync(this.output, { recursive: true })
         const script = join(this.output, 'page.js'), end = join(this.output, `exit-${this.launches}`), input = join(this.output, `input-${this.launches}`)
-        writeFileSync(script, `${startHolds(this.atStart)}(${observePage})();(${installPageTools})()`)
+        writeFileSync(script, `${startHolds(this.atStart)}${this.quiet ? '' : `(${observePage})();`}(${installPageTools})()`)
         this.atStart = undefined
         execFileSync('mkfifo', [input])
         this.port = await freePort()
@@ -50,6 +50,7 @@ export class LinuxApp extends AppleApp {
         await until(() => this.call('GET', '/status'), 'WebKitWebDriver')
         // WebKitWebDriver starts the app, so a shell between them notes how the app ended.
         const browser = { binary: '/bin/sh', args: ['-c', '"$0" "$@"; echo $? > "$RISUNEST_APP_RUN_END"', this.binary, `--profile=${this.profile}`] }
+        this.launchedAt = Date.now()
         const { sessionId } = await this.call('POST', '/session', { capabilities: { alwaysMatch: { 'webkitgtk:browserOptions': browser } } })
         this.session = `/session/${sessionId}`
         const pid = family(driver.pid).find(member => nameOf(member) === basename(this.binary).slice(0, 15))
@@ -101,7 +102,7 @@ export class LinuxApp extends AppleApp {
 
     async listen(driver) {
         while (this.driver === driver && this.child) {
-            if (!this.reloading) await this.step('send({})').catch(() => {})
+            if (!this.reloading && !this.quiet) await this.step('send({})').catch(() => {})
             await delay(100)
         }
     }
@@ -161,6 +162,21 @@ export class LinuxApp extends AppleApp {
 
     async memory() {
         return Object.fromEntries(Object.entries({ app: this.child.pid, page: this.page() }).map(([name, pid]) => [name, { mb: Math.round(memoryOf(pid) / 1e6) }]))
+    }
+
+    /** What the processes of the app use now: `mb` of memory that only the process holds and has written to, `pssMb`, `cpuMs` since each began, and `writtenMb` of the app that is on its way to a disk. */
+    async usage() {
+        if (this.metered !== this.launches) {
+            this.members = family(this.child.pid).filter(pid => pid !== this.child.pid)
+            this.metered = this.launches
+        }
+        const page = this.members.find(pid => nameOf(pid).startsWith('WebKitWebProc')), sum = pids => pids.reduce((sum, pid) => {
+            const memory = read(pid, 'smaps_rollup'), stat = read(pid, 'stat'), [user = 0, system = 0] = stat.slice(stat.lastIndexOf(')') + 2).split(' ').slice(11, 13).map(Number)
+            const mb = name => Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(memory)?.[1] ?? 0) * 1024 / 1e6
+            return { mb: sum.mb + mb('Private_Dirty'), pssMb: sum.pssMb + mb('Pss'), cpuMs: sum.cpuMs + (user + system) * 10 }
+        }, { mb: 0, pssMb: 0, cpuMs: 0 })
+        const written = Number(/^write_bytes: (\d+)/m.exec(read(this.child.pid, 'io'))?.[1] ?? 0) / 1e6
+        return { app: { ...sum([this.child.pid]), writtenMb: written }, page: sum([page]), rest: sum(this.members.filter(pid => pid !== page)) }
     }
 
     windows() {
