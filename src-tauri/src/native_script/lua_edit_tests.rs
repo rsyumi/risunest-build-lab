@@ -5,6 +5,7 @@ use super::lua_edit::{answer, answer_with_notice, copy_value, edit_effects, ir_l
     Records, RequestListenerNotice, RequestListenerNoticeSink, ScriptNotice, Status, EDIT_API, HOST_API, RECORD_API, TEST_PANIC};
 use super::lua_view::{Conversation, ConversationSnapshot, StoreSource};
 use super::lua_variables::{BindingPolicy, VariableFinish};
+use super::lua_engines;
 use super::lua_scalar_adapter::SCALAR_API;
 use crate::persistent_store::{script_access::Target, PersistentStore};
 use risunest_ir::chat::{MessageRole, PromptMessage};
@@ -1249,8 +1250,8 @@ fn a_call_without_an_owner_raises_only_with_its_key() {
     }
 }
 
-// Card code starts with every host name registered and no `hostAwait`. Attempting to dump a function raises an ordinary
-// error.
+// Card code starts with every host name registered and no `hostAwait`. A function that cannot be dumped raises an ordinary
+// error: any function, or only one of the host where scripts may be packed.
 #[test]
 fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     let budget = budget();
@@ -1265,13 +1266,96 @@ fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     };
     let reply = call("return table.concat({ surface, tostring(pcall(collectgarbage)), tostring(pcall(collectgarbage, 'collect')) }, '|')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("|true|true|true")), "{reply:?}");
-    let reply = call("local ok, message = pcall(string.dump, onStart) return tostring(ok) .. '|' .. message");
-    assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. }))
-        if text_of(value) == Some("false|unable to dump given function")), "{reply:?}");
+    let dumped = if lua_engines::packed(lua_engines::engine()) { "true|\u{1b}Lua" } else { "false|unab" };
+    for (function, expected) in [("onStart", dumped), ("print", "false|unab")] {
+        let reply = call(&format!("local ok, message = pcall(string.dump, {function}) return tostring(ok) .. '|' .. message:sub(1, 4)"));
+        assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some(expected)), "{function}: {reply:?}");
+    }
     let reply = call("setChatVar(id, 'before', 'kept') string.dump(print) setChatVar(id, 'after', 'skipped')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value: Value::Undefined, effects, stop_sending: false }))
         if matches!(effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept")))),
         "{reply:?}");
+}
+
+/// What the start handler of `code` returned as a text.
+fn started(host: &mut LuaHost, code: &str) -> String {
+    let budget = budget();
+    let reply = run_trigger(host, &one_row(), trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget);
+    match &reply { Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value).is_some() => text_of(value).unwrap().to_owned(), _ => panic!("{reply:?}") }
+}
+
+// A packed script goes wherever a value of the script goes. A chat variable is a text of JavaScript, which ends at the first
+// zero byte of the package, so a card stores it in letters.
+#[test]
+fn a_packed_script_runs_in_a_later_call_unless_the_engine_shares_the_memory_of_the_app() {
+    let mut host = host();
+    if !lua_engines::packed(lua_engines::engine()) {
+        let code = "function onStart(id) local ok, message = load('\\27LuaT') return tostring(ok) .. '|' .. message end";
+        assert_eq!(started(&mut host, code), "nil|attempt to load a binary chunk (mode is 't')");
+        return;
+    }
+    let code = "calls = 0
+        local function hex(text) return (text:gsub('.', function(byte) return string.format('%02x', byte:byte()) end)) end
+        local function bytes(text) return (text:gsub('%x%x', function(pair) return string.char(tonumber(pair, 16)) end)) end
+        function onStart(id)
+            calls = calls + 1
+            if calls == 1 then
+                packed = string.dump(function(a) return a * 2 end)
+                setChatVar(id, 'packed', packed) setChatVar(id, 'letters', hex(packed))
+                return 'packed'
+            end
+            local whole, cut = getChatVar(id, 'letters'), getChatVar(id, 'packed')
+            local chunk, refused = load(cut)
+            local text, mode = load(packed, 'package', 't')
+            return table.concat({ calls, load(packed)(21), load(bytes(whole), 'package', 'b')(4), hex(cut), tostring(chunk), refused, tostring(text), mode }, '|')
+        end";
+    let budget = budget();
+    let run = |host: &mut LuaHost, view: LuaView| match run_trigger(host, &one_row(),
+        trigger_request(code, "start", false, LuaDeadline::Listener, view, &budget), &budget) {
+        Ok(HostReply::Lua(reply)) => reply,
+        reply => panic!("{reply:?}"),
+    };
+    let first = run(&mut host, LuaView::default());
+    assert_eq!((text_of(&first.value), first.effects.len()), (Some("packed"), 2));
+    let second = run(&mut host, LuaView { effects: first.effects, locals: vec![] });
+    assert_eq!(text_of(&second.value), Some("2|42|8|1b4c756154|nil|package: bad binary format (truncated chunk)|nil|attempt to load a binary chunk (mode is 't')"));
+    let listener = "listenEdit('editOutput', load(string.dump(function(id, value) return value .. 'packed' end)))";
+    let request = trigger_request(listener, "editOutput", false, LuaDeadline::Listener, LuaView::default(), &budget);
+    let reply = run_trigger(&mut host, &one_row(), request, &budget);
+    assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("packed")), "{reply:?}");
+}
+
+// Lua runs a damaged package as it is. What becomes of it is the matter of this script alone.
+#[test]
+fn a_damaged_package_ends_its_script_alone_and_the_next_call_gets_a_new_engine() {
+    if !lua_engines::packed(lua_engines::engine()) { return; }
+    const HEALTHY: &str = "calls = 0 function onStart(id) calls = calls + 1 return tostring(calls) end";
+    let code = |damage: &str| format!("calls = 0
+        function onStart(id)
+            calls = calls + 1
+            if calls > 1 then return tostring(calls) end
+            setChatVar(id, 'before', 'kept')
+            local packed = string.dump(function(a) local sum = {{}} for i = 1, a do sum[i] = tostring(i) end return table.concat(sum) end)
+            assert(load(packed)(3) == '123')
+            {damage}
+        end");
+    let mut host = timed(Duration::from_millis(500));
+    assert_eq!(started(&mut host, &code("local _, message = load(packed:sub(1, -9), 'package') return message")), "package: bad binary format (truncated chunk)");
+    let mut ends = std::collections::BTreeMap::new();
+    for place in 1..=300 {
+        let budget = budget();
+        let code = code(&format!("if {place} > #packed then return 'over' end
+            return tostring(load(packed:sub(1, {place} - 1) .. string.char(packed:byte({place}) ~ 255) .. packed:sub({place} + 1))(3))"));
+        let reply = run_trigger(&mut host, &one_row(), trigger_request(&code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget);
+        let Ok(HostReply::Lua(LuaReply { value, effects, .. })) = &reply else { panic!("byte {place}: {reply:?}") };
+        assert!(matches!(effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept"))), "byte {place}: {reply:?}");
+        if text_of(value) == Some("over") { break; }
+        // An engine that broke is gone, and with it what the script had kept.
+        let calls = started(&mut host, &code);
+        *ends.entry((matches!(value, Value::Undefined), calls == "2")).or_insert(0) += 1;
+    }
+    eprintln!("ends {ends:?}");
+    assert_eq!(started(&mut host, HEALTHY), "1");
 }
 
 // A panic in host code fails the request whether card code catches it or not, and the next request gets a new engine.
@@ -2333,7 +2417,7 @@ fn output_scratch_failure_keeps_writes_and_the_next_job_has_a_fresh_quota() {
     use super::lua_view::Overlay;
     let budget=budget();
     let source:Rc<dyn Conversation>=Rc::new(Overlay::new(one_row(),&LuaView::default(),true,&budget).unwrap());
-    let code=format!("function onStart(id) setChatVar(id,'before','kept');setChatVar(id,'object',{{__proto__={{payload=string.rep('x',512)}}}});{TEST_BUDGET_REMAINING}(5000);return getChatVar(id,'object').payload end");
+    let code=format!("function onStart(id) setChatVar(id,'before','kept');setChatVar(id,'object',{{__proto__={{payload=string.rep('x',200000)}}}});{TEST_BUDGET_REMAINING}(5000);return getChatVar(id,'object').payload end");
     let mut host=host();
     let outcome=host.call(Call {owner:"char-b",code:&code,entry:"start",low_level:false,deadline:LuaDeadline::Listener,source:&source,
         cancellation:&Cancellation::default(),budget:&budget}).unwrap();
@@ -2377,7 +2461,7 @@ fn initialization_conversion_uses_the_request_quota_before_an_invalid_key_is_den
     let source:Rc<dyn Conversation>=Rc::new(Overlay::new(one_row(),&LuaView::default(),true,&budget).unwrap());
     let mut host=host();
     let outcome=host.call(Call {owner:"char-b",entry:"start",low_level:false,deadline:LuaDeadline::Listener,source:&source,
-        code:"setChatVar('wrong','ignored',{payload=string.rep('x',2048)}) function onStart(id)return true end",
+        code:"setChatVar('wrong','ignored',{payload=string.rep('x',200000)}) function onStart(id)return true end",
         cancellation:&Cancellation::default(),budget:&budget}).unwrap();
     assert_eq!(outcome.status,CallStatus::InitFailed("a value of the script is too large".into()));
     assert!(outcome.saved.effects.is_empty());
