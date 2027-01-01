@@ -164,4 +164,4 @@ export const exchange = (scene, index) => ({ token: `ASK${index}X`, question: `A
 /** A question whose answer ends with a button of the card of `usual`. */
 export const button = scene => ({ ...exchange(scene, 99), ...answer({ tail: ['\n\n[ring]', 'Ring\\s*rung'] }, 'REPLY99X', 300, 8, 50) })
 /** The question and the streamed answer, about 3,000 characters in 150 parts over 6 seconds. */
-export const streamed = (scene, mark = '') => ({ token: `ASKLONG${mark}X`, question: `ASKLONG${mark}X Tell me the whole story of the pier.${scene.asked ?? ''}`, ...answer(scene, `REPLYLONG${mark}X`, 3_000, 150, 40) })
+export const streamed = scene => ({ token: 'ASKLONGX', question: `ASKLONGX Tell me the whole story of the pier.${scene.asked ?? ''}`, ...answer(scene, 'REPLYLONGX', 3_000, 150, 40) })

@@ -138,8 +138,10 @@ export const bad = {
     unclosed: { rows: 1, card: badly('unclosed', unclosed, [open]) },
     around: { rows: 1, card: badly('around', around, [text(8000, 2).replace(/\[\[end:\d+\]\]/, '')]) },
 }
-/** One chat of one message of 40,000 characters, which the card opens at once. */
-export const wide = count => ({ final: `${count ? '«' : 'end:'}${249_000 + count}`, card: card(`rx-wide-${count}`, rules[count], [chat(`rx-wide-${count}-chat`, [message(`rx-wide-${count}`, 1, text(40_000, 249_000 + count))])]) })
+
+/** Cards of one message with 40,000 characters. */
+export const large = { none: { count: 0, variant: 1 }, rules: { count: 240, variant: 2 }, others: { count: 240, variant: 3 } }
+const largeCard = name => card(`rx-large-${name}`, rules[large[name].count], [chat(`rx-large-${name}-chat`, [message(`rx-large-${name}`, 1, text(40_000, 900_000 + large[name].variant))])])
 
 const counts = [240, 20, 0]
 export const cards = {
@@ -148,6 +150,7 @@ export const cards = {
     chat: () => counts.map(long),
     exact: () => counts.map(long),
     bad: () => Object.values(bad).map(value => value.card),
+    large: () => Object.keys(large).map(largeCard),
 }
 
 /** A reply of about 8,000 characters in parts of about 25. A mark such as `w0012` begins every piece; `marks` says which part completes it. */

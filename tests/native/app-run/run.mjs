@@ -5,9 +5,9 @@ import { parseArgs } from 'node:util'
 import { androidTarget } from '../../../benchmarks/support/androidTarget.mjs'
 import { AndroidApp } from './android.mjs'
 import { androidGroups } from './androidChecks.mjs'
+import { DeviceSession, PhoneApp } from './device/app.mjs'
 import { App } from './app.mjs'
 import { MacApp, SimulatorApp } from './apple/app.mjs'
-import { DeviceApp } from './apple/device/app.mjs'
 import { phone, PhoneSession } from './apple/phone.mjs'
 import { groups as chatGroups, stillSaves } from './checks.mjs'
 import { featureGroups } from './featureChecks.mjs'
@@ -20,22 +20,21 @@ const { values } = parseArgs({ options: {
     binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' }, bridge: { type: 'string' }, device: { type: 'string' },
     routes: { type: 'string', default: 'typescript,native' }, checks: { type: 'string' },
     apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' }, 'sync-server': { type: 'string' },
+    // The driver runs on the phone itself, in the host of `device`.
+    relay: { type: 'string' },
 } })
 const DesktopApp = { win32: App, darwin: MacApp, linux: LinuxApp }[process.platform]
-// On a real phone the driver runs there itself.
-const PhoneApp = process.platform === 'ios' ? DeviceApp : SimulatorApp
-assert.ok(values.apk || values.device || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
+assert.ok(values.apk || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
 assert.ok((values.binary || values.apk) && values.output, '--binary=<agent build> or --apk=<agent APK> --serial=<emulator> --avd=<disposable AVD>, --output=<new directory>')
 assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m or linux/bridge.c>')
-// On a simulator and on a phone the binary is the identifier of the installed app.
+// On a simulator the binary is the identifier of the installed app.
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
-const target = values.apk && androidTarget(values)
+const target = values.apk && !values.relay && androidTarget(values)
 const groups = [...chatGroups, ...featureGroups, ...(values['sync-server'] && !target ? syncGroups : [])]
+const available = values.device || values.relay ? [phone, ...groups] : target ? androidGroups(groups) : groups
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
-// A phone runs the other groups of the desktop only by name, since not each of their checks finds its way on a small screen.
-const available = values.device ? [phone, ...featureGroups, ...wanted ? chatGroups : []] : target ? androidGroups(groups) : groups
 assert.ok(!wanted?.includes('sync') || values['sync-server'], '--sync-server=<build of server/sync> for the group sync')
 const results = []
 
@@ -61,10 +60,10 @@ async function runGroup(route, group) {
     const directory = join(output, `${group.id}-${route}`)
     const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
     const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
-    const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
-        : values.device ? new PhoneApp(options) : new DesktopApp(options)
-    if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
-    const session = new (values.device ? PhoneSession : group.session ?? Session)(app, route)
+    const app = values.relay ? new PhoneApp({ apk: binary, relay: values.relay, output: directory, origin: () => session.provider.origin }) : target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
+        : values.device ? new SimulatorApp(options) : new DesktopApp(options)
+    if (!values.device && !values.relay) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
+    const session = new (values.relay ? DeviceSession : values.device ? PhoneSession : group.session ?? Session)(app, route)
     if (target) session.narrow = group.display === 'phone'
     if (group.session === SyncSession) {
         session.syncServer = resolve(values['sync-server'])
@@ -213,8 +212,8 @@ function judge(session, exit, directory) {
     return [clean ? 'pass' : 'fail', { ...found, ...(exit?.error ? { error: exit.error } : {}) }]
 }
 
-if (target) {
-    const device = await new AndroidApp({ target, apk: binary, output }).prepare()
+if (values.apk) {
+    const device = await (values.relay ? new PhoneApp({ apk: binary, relay: values.relay, output }) : new AndroidApp({ target, apk: binary, output })).prepare()
     writeFileSync(join(output, 'device.json'), JSON.stringify(device))
     console.log(JSON.stringify(device))
 }
