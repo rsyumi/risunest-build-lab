@@ -4,20 +4,17 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { App, until } from './app.mjs'
+import { App, told, until } from './app.mjs'
 import { MacApp } from './apple/app.mjs'
-import { DeviceSession, MeasuredPhoneApp } from './device/app.mjs'
 import { LinuxApp } from './linux/app.mjs'
-import { bad, cards, large, reply, sizes, variants } from './regexScenes.mjs'
+import { cards, reply, sizes, variants } from './regexScenes.mjs'
 import { Session } from './session.mjs'
 
 // What a person waits for when a card has many display rules, in one part per run: `open` (a message, a chat), `first` (the first card with rules after the start), `chat` (sending, a streamed
-// reply, memory), `exact` (a streamed reply that shows every update of the provider), `bad` (badly written rules, `--only` names some of them) and `large` (one message of 40,000 characters).
+// reply, memory) and `exact` (a streamed reply that shows every update of the provider). `baselineMeasure.mjs --chat=written` opens badly written rules.
 // The lines take turns on one machine, each run in a new profile. --lines=main:typescript:<binary>,before:native:<binary>
-// In the host of `device`, `--relay=<apk>` measures on the phone that it runs on. The parts `bad`, `first` and `large` press cards only, so they run there.
 const { values } = parseArgs({ options: {
     lines: { type: 'string' }, part: { type: 'string' }, runs: { type: 'string', default: '6' }, output: { type: 'string' }, bridge: { type: 'string' },
-    relay: { type: 'string' }, only: { type: 'string', default: Object.keys(bad).join(',') },
 } })
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
@@ -52,9 +49,9 @@ function installScene() {
     globalThis.__scene = {
         /**
          * Presses a card or a chat and waits until every message in sight has gone through its rules, or shows a text if there are none.
-         * `text` is when every message in sight had any text, `ms` when all were final. A `capped` wait ends with its limit as the time.
+         * `text` is when every message in sight had any text, `ms` when all were final.
          */
-        async open({ card, chat, last, ruled, limitMs, capped }) {
+        async open({ card, chat, last, ruled, limitMs }) {
             const found = card ? all(`[data-char-id="${card}"]`) : all('button[data-risu-chat-idx]').filter(element => text(element).includes(chat))
             if (found.length !== 1) throw new Error(`${found.length} of ${card ?? chat}`)
             const run = beats(), from = performance.now()
@@ -69,10 +66,9 @@ function installScene() {
                     const there = !loading() && texts.every(value => value.trim()) && sight.some(({ dataset }) => dataset.chatId === last)
                     if (there) first ??= at
                     if (there && (!ruled || texts.every(formatted))) { done ??= at; stable++ } else { done = undefined; stable = 0 }
-                    const over = capped && at > limitMs
-                    if (stable === 3 || over) {
+                    if (stable === 3) {
                         const row = sight.find(({ dataset }) => dataset.chatId === last)
-                        accept({ ms: over ? limitMs : done, text: first, rows: sight.length, blocked: blocked(run), shown: row?.querySelector('.chattext').textContent.replace(/\s+/g, ' ').trim() ?? '' })
+                        accept({ ms: done, text: first, rows: sight.length, blocked: blocked(run), shown: row?.querySelector('.chattext').textContent.replace(/\s+/g, ' ').trim() ?? '' })
                     } else if (at > limitMs) reject(new Error(`${card ?? chat} after ${at} ms: ${JSON.stringify(texts.map(value => value.slice(-60)))}, loading ${loading()}`))
                     else requestAnimationFrame(tick)
                 }
@@ -134,8 +130,8 @@ class Run {
         this.line = line
         this.run = run
         const directory = join(output, `${line.name}-${run}${attempt || ''}`)
-        this.app = values.relay ? new MeasuredPhoneApp({ apk: line.binary, relay: values.relay, output: directory }) : new DesktopApp({ binary: line.binary, profile: `agent-rx-${line.name}-${values.part}-${run}${attempt || ''}`.slice(0, 30), output: directory, bridge: values.bridge && resolve(values.bridge), quiet: true })
-        this.s = new (values.relay ? DeviceSession : Session)(this.app, line.route)
+        this.app = new DesktopApp({ binary: line.binary, profile: `agent-rx-${line.name}-${values.part}-${run}${attempt || ''}`.slice(0, 30), output: directory, bridge: values.bridge && resolve(values.bridge), quiet: true })
+        this.s = new Session(this.app, line.route)
     }
 
     note(name, value) {
@@ -160,9 +156,7 @@ class Run {
     turns(counts) { return counts.map((_, index) => counts[(index + this.run) % counts.length]) }
 
     async open(name, target) {
-        await this.s.openSidebar()
         const { blocked, shown, ...found } = await this.app.evaluate(options => __scene.open(options), { limitMs: 100_000, ...target })
-        await this.s.closeSidebar()
         this.note(name, found.ms)
         this.note(`${name}, text`, found.text)
         this.note(`${name}, longest block`, blocked.longest)
@@ -270,27 +264,12 @@ class Run {
         }
     }
 
-    async badPart() {
-        for (const [name, { rows }] of Object.entries(bad).filter(([name]) => values.only.split(',').includes(name))) for (const turn of ['first', 'again']) {
-            await this.open(`${name} rule ${turn}`, { card: `rx-bad-${name}`, last: `rx-bad-${name}-${rows - 1}`, ruled: true, capped: true })
-            await this.away()
-        }
-    }
-
-    async largePart() {
-        for (const name of this.turns(Object.keys(large))) for (const turn of ['first', 'again']) {
-            await this.open(`message of 40000, ${name} ${turn}`, { card: `rx-large-${name}`, last: `rx-large-${name}-1`, ruled: large[name].count > 0 })
-            await this.away()
-        }
-        await this.memory('memory after the large messages')
-    }
-
     async whole() {
         try {
             await this.start()
             await this[`${values.part}Part`]()
         } catch (error) {
-            this.error = `${error}\n${error?.stack ?? ''}`.split('\n').slice(0, 5).join(' | ').slice(0, 1_500)
+            this.error = told(error).split('\n').slice(0, 5).join(' | ').slice(0, 1_500)
             await this.app.screenshot('error').catch(() => {})
         }
         const { dialogs, failures } = await this.app.collect().catch(() => ({ dialogs: [], failures: [] }))

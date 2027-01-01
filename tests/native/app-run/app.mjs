@@ -30,6 +30,9 @@ export async function until(read, label, timeoutMs = 30_000) {
     }
 }
 
+/** An error with its stack, which begins with the message in some engines and leaves it out in others. */
+export const told = error => { const stack = String(error?.stack ?? ''); return stack.includes(error?.message) ? stack : `${error}\n${stack}` }
+
 /** For a page that holds calls back itself: runs in the first document of a start, before the app's own code. One that loads again has no holds. */
 export const startHolds = commands => commands ? `if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') globalThis.__appRunHolds = ${JSON.stringify(Object.fromEntries(commands.map(command => [command, []])))};` : ''
 
@@ -145,6 +148,7 @@ export class App {
         })
         this.child = child
         this.launchedAt = Date.now()
+        this.port = port
         for (const name of ['stdout', 'stderr']) child[name].pipe(createWriteStream(join(this.output, `${name}-${this.launches}.log`)))
         this.exited = new Promise(accept => {
             child.once('error', error => accept({ error: String(error) }))

@@ -5,10 +5,11 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { App, until } from './app.mjs'
+import { App, told, until } from './app.mjs'
 import { MacApp } from './apple/app.mjs'
 import { button, chats, exchange, library, streamed } from './baselineScenes.mjs'
 import { LinuxApp } from './linux/app.mjs'
+import { written } from './regexScenes.mjs'
 import { Session } from './session.mjs'
 
 // What a person waits for and what the app costs, for several builds in turn on one machine. Each run of a build has a new profile, and its library is stored before the start that is measured.
@@ -105,14 +106,14 @@ function installScene() {
         },
         /** Presses a button in the last message and waits until the message shows the text. */
         async press({ selector, shown, limitMs = 60_000 }) {
-            const [found] = all(selector).slice(-1), from = performance.now(), run = beats(from), at = () => Math.round((performance.now() - from) * 10) / 10
+            const [found] = all(selector).slice(-1), pressed = Date.now(), from = performance.now(), run = beats(from), at = () => Math.round((performance.now() - from) * 10) / 10
             if (!found) throw new Error(`no ${selector}`)
             found.click()
             return frames(() => {
                 if (at() > limitMs) throw new Error(`${shown} did not come: ${JSON.stringify(rows().at(-1)?.textContent.slice(-120))}`)
                 if (!rows().some(row => row.querySelector('.chattext').textContent.includes(shown))) return undefined
                 run.stop = true
-                return { ms: at(), gaps: run.gaps }
+                return { pressed, ms: at(), gaps: run.gaps }
             })
         },
         /** Opens the editor of a message, writes another text and saves it. `editor` is when the text field was there, `ms` when the message showed the text after the second press. */
@@ -212,7 +213,7 @@ const blockedIn = (gaps, from = -Infinity, to = Infinity) => {
 }
 
 /** One start of one build. */
-class Run {
+export class Run {
     constructor(options, line, run, attempt) {
         const { chat, output, makeApp, SessionType = Session } = options
         this.options = options
@@ -285,9 +286,9 @@ class Run {
     }
 
     /** Opens the chat of the scene from another one. `final` differs once something was sent. */
-    async open(final = this.scene.final, { character, each, raw } = this.scene) {
+    async open(final = this.scene.final, { character, each, raw, limitMs } = this.scene) {
         await this.s.openSidebar()
-        const { gaps, shown, ...times } = await this.take('open', { character, final, each, raw })
+        const { gaps, shown, ...times } = await this.take('open', { character, final, each, raw, limitMs }, limitMs && limitMs + 10_000)
         await this.s.closeSidebar()
         return { ...times, blocked: blockedIn(gaps), shown: hash(shown) }
     }
@@ -356,7 +357,7 @@ class Run {
         // The time of the page for a second that is watched, and for a second in which nobody does anything.
         result.work.watching = round((watched.page.cpuMs - quiet.usage.page.cpuMs) / 5)
         result.work.resting = Object.fromEntries(Object.keys(later.usage).map(name => [name, round((later.usage[name].cpuMs - after.usage[name].cpuMs) / (later.at - after.at) * 1000)]))
-        if (scene.reply === false) return
+        if (scene.reply === false || !sends) return
         const reply = streamed(scene)
         if (this.options.trace && app.profiled) {
             const { value, functions } = await app.profiled(() => this.send(reply))
@@ -379,8 +380,9 @@ class Run {
         try {
             await this.start()
             await this.task()
+            result.told = await app.tellPages?.()
         } catch (error) {
-            result.error = `${error}\n${error?.stack ?? ''}`.split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
+            result.error = told(error).split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
             await app.screenshot('error').catch(() => {})
         }
         this.done = true
@@ -441,7 +443,7 @@ async function readings() {
 
 /** A button of a card, a change between two chats, an edit and typing. */
 async function acts() {
-    const { app, result } = this, { usual, long } = chats, took = ({ gaps, ...found }) => ({ ...found, blocked: blockedIn(gaps) })
+    const { app, result } = this, { usual, long } = chats, took = ({ gaps, pressed, ...found }) => ({ ...found, blocked: blockedIn(gaps) })
     Object.assign(result, { buttons: [], changes: { usual: [], long: [] }, edits: [] })
     await this.open()
     const asked = button(usual)
@@ -472,7 +474,32 @@ async function acts() {
     result.typing = await this.take('type', { value: 'Thirty letters typed in a row.' })
 }
 
+/** Opens each card with a badly written rule and each with a message of 40,000 characters twice. An app that shows one not within a minute is ended, and the next card gets a new start. */
+async function opensWritten() {
+    const { app, s, result } = this
+    result.rules = {}
+    for (const [name, { final, each, card: { chaId } }] of Object.entries(written)) for (const turn of [1, 2]) {
+        const found = result.rules[name] ??= []
+        try {
+            found.push(await this.open(final, { character: chaId, each, limitMs: 60_000 }))
+            await this.away()
+        } catch (error) {
+            found.push({ error: `${turn}: ${error.message}`.slice(0, 300) })
+            await app.collect().catch(() => {})
+            app.kill()
+            await app.exited
+            await app.launch()
+            await s.ready()
+            await app.evaluate(`(${installScene})()`)
+            await this.away()
+            break
+        }
+    }
+    await this.memory('open')
+}
+
 const tasks = {
+    written: { scene: { more: () => Object.values(written).map(({ card }) => card), preset: chats.rules.preset }, run: opensWritten },
     start: { scene: library, run: starts },
     reading: { scene: { more: () => chats.rules.more(), preset: chats.rules.preset }, run: readings },
     acts: { scene: chats.usual, run: acts },
@@ -487,7 +514,7 @@ const uneven = (runs, name) => judged.some(([read, least]) => {
 })
 
 /**
- * `lines` are `{ name, route, binary }` with the route `typescript` or `native`, `chat` a chat of `baselineScenes.mjs` or one of `start`, `reading` and `acts`. `makeApp({ binary, profile, output, quiet })` gives an app
+ * `lines` are `{ name, route, binary }` with the route `typescript` or `native`, `chat` a chat of `baselineScenes.mjs` or one of `start`, `reading`, `acts` and `written`. `makeApp({ binary, profile, output, quiet })` gives an app
  * with `usage()`. `display` is the display optimization while a reply comes: `balanced` is what a new installation gets, `off` what older or imported data without the setting has. Two more runs follow if the first ones differ by more than a quarter. Returns the runs and writes them to `results.json` after each.
  */
 export async function measureBaseline(options) {
@@ -508,10 +535,10 @@ export async function measureBaseline(options) {
             }
             runs.push(result)
             save()
-            const { open, sends, reply, memory, error, seconds, starts, readings, buttons, changes, edits, typing } = result
+            const { open, sends, reply, memory, error, seconds, starts, readings, buttons, changes, edits, typing, rules } = result
             console.log(JSON.stringify({ chat, line: line.name, run: number, seconds, open: open?.ms, requests: sends.map(({ request }) => request), free: sends.map(({ free }) => free), reply: reply && [reply.text, reply.states, reply.final, reply.blocked.answer],
                 page: Object.values(memory).map(({ page }) => page.mb), starts: starts?.map(({ list, looked, drawn }) => [list, looked, drawn]), readings, buttons: buttons?.map(({ ms }) => ms),
-                changes: changes && Object.values(changes).map(list => list.map(({ ms }) => ms)), edits: edits?.map(({ editor, ms }) => [editor, ms]), keys: typing?.keys, wrong: [...sends, reply].flatMap(send => send?.wrong ?? []), error }))
+                changes: changes && Object.values(changes).map(list => list.map(({ ms }) => ms)), edits: edits?.map(({ editor, ms }) => [editor, ms]), rules: rules && Object.fromEntries(Object.entries(rules).map(([name, list]) => [name, list.map(({ ms, error }) => ms ?? error)])), keys: typing?.keys, wrong: [...sends, reply].flatMap(send => send?.wrong ?? []), error }))
         }
     }
     for (let number = 0; number < options.runs; number++) await each(number)

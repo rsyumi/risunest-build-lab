@@ -20,7 +20,7 @@ const ask = (text, timeoutMs = 5_000) => new Promise((resolve, reject) => {
 })
 
 /** The release build on a phone without root. What the emulator gives to adb, the shell of the phone and the relay do here. */
-export class PhoneApp extends AndroidApp {
+export class AndroidPhoneApp extends AndroidApp {
     /** `relay` is the APK of the relay, which has the key of the app. */
     constructor({ relay, ...options }) {
         super({ ...options, target: shellHere, display: 'phone' })
@@ -57,12 +57,12 @@ export class PhoneApp extends AndroidApp {
 
     /** Installs the app and the relay. Another build of the app is taken away first. */
     async prepare() {
-        if (PhoneApp.installed !== this.binary) {
+        if (AndroidPhoneApp.installed !== this.binary) {
             for (const name of [packageName, `${packageName}.relay`]) await super.shell(`pm uninstall ${name} || true`)
             for (const apk of [this.binary, this.relay]) await super.shell(`pm install -t -g ${apk}`, 300_000)
-            PhoneApp.installed = this.binary
+            AndroidPhoneApp.installed = this.binary
         }
-        if (PhoneApp.device) return PhoneApp.device
+        if (AndroidPhoneApp.device) return AndroidPhoneApp.device
         await super.shell('input keyevent KEYCODE_WAKEUP; svc power stayon true; wm dismiss-keyguard || true')
         for (const scale of ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']) await super.shell(`settings put global ${scale} 0`).catch(() => {})
         // A keyboard would cover the page and mark words in the text fields that the run types into.
@@ -72,7 +72,7 @@ export class PhoneApp extends AndroidApp {
         await super.shell('input keyevent KEYCODE_HOME')
         const text = await super.shell('for name in ro.product.manufacturer ro.product.model ro.build.version.release ro.build.version.sdk ro.soc.model; do getprop $name; done; nproc; grep MemTotal /proc/meminfo; dumpsys webviewupdate | grep "Current WebView package"')
         const [manufacturer, model, release, sdk, soc, cores, memory, webview] = text.split('\n')
-        return PhoneApp.device = { manufacturer, model, release, sdk, soc, cores, memory: memory?.replace(/\s+/g, ' '), webview: webview?.trim() }
+        return AndroidPhoneApp.device = { manufacturer, model, release, sdk, soc, cores, memory: memory?.replace(/\s+/g, ' '), webview: webview?.trim() }
     }
 
     background() { return this.shell('input keyevent KEYCODE_HOME').catch(() => {}) }
@@ -99,7 +99,7 @@ export class PhoneApp extends AndroidApp {
 }
 
 /** A phone that measures: its calls are not recorded. */
-export class MeasuredPhoneApp extends PhoneApp {
+export class MeasuredAndroidPhoneApp extends AndroidPhoneApp {
     sampleMs = 1_000
     constructor(options) { super({ ...options, quiet: true }) }
 
@@ -134,7 +134,7 @@ export class MeasuredPhoneApp extends PhoneApp {
 }
 
 /** A phone reaches the provider of the driver without help, and its page lies under the sidebar. */
-export class DeviceSession extends PhoneSession {
+export class AndroidPhoneSession extends PhoneSession {
     constructor(app, route) {
         super(app, route)
         app.origin = () => this.provider.origin

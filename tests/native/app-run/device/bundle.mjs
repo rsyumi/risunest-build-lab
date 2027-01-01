@@ -10,8 +10,8 @@ const fromVite = createRequire(realpathSync(resolve(repository, 'node_modules/vi
 const { rolldown } = await import(pathToFileURL(fromVite.resolve('rolldown')))
 const own = name => join(here, 'node', `${name}.mjs`)
 const modules = { assert: 'assert', 'assert/strict': 'assert', child_process: 'child_process', crypto: 'crypto', events: 'events', fs: 'fs', http: 'http', net: 'net', path: 'path', 'timers/promises': 'timers-promises', url: 'url', util: 'util', zlib: 'zlib' }
-// What belongs to computers, to the emulator and to the exported files.
-const elsewhere = /(?:\/apple\/app|\/linux\/app|\/syncChecks|\/files|\/support\/androidTarget)\.mjs$/
+// What belongs to computers, to Apple's phones, to the emulator and to the exported files.
+const elsewhere = /(?:\/apple\/(?:device\/)?app|\/linux\/app|\/syncChecks|\/files|\/support\/androidTarget)\.mjs$/
 const code = await (await rolldown({
     input: 'start', platform: 'neutral', treeshake: { moduleSideEffects: id => /globals|client/.test(id) || undefined },
     plugins: [{

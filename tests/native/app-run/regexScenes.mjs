@@ -1,4 +1,4 @@
-/** Synthetic cards, chats and a reply for `regexMeasure.mjs`. Every rule list ends with a rule that turns `[[end:n]]` into `«n»`, which tells that a text went through all of them. */
+/** Synthetic cards, chats and a reply for `regexMeasure.mjs` and the task `written` of `baselineMeasure.mjs`. Every rule list ends with a rule that turns `[[end:n]]` into `«n»`, which tells that a text went through all of them. */
 const start = Date.UTC(2026, 0, 1)
 const rule = (source, out, flag = 'g', type = 'editdisplay') => ({ comment: '', type, in: source, out, flag, ableFlag: true })
 
@@ -120,28 +120,33 @@ const fresh = count => card(`rx-fresh-${count}`, rules[count], ['a', 'b'].map((n
 
 const lines = ['The harbour lamps went out one after another while the tide kept pushing at the wall.', 'She folded the map twice and left it under the blue cup before the others came down.',
     'Nothing on the shelf had moved since the last storm except the brass compass.', 'We can still take the long road if the weather holds until the evening.']
-/** One badly written rule, or none, on ordinary messages. */
-const badly = (name, bad, texts) => card(`rx-bad-${name}`, [...(bad ? [bad] : []), ended], [chat(`rx-bad-${name}-chat`, texts.map((value, index) => message(`rx-bad-${name}`, index, `${value} [[end:${index}]]`)))])
+/** A card of ordinary messages with one badly written rule, or none. `final` is what its last message shows at the end, `each` what every one shows by then. */
+const badly = (name, bad, texts) => ({ final: `«${texts.length - 1}»`, each: '«\\d+»',
+    card: card(`rx-bad-${name}`, [...(bad ? [bad] : []), ended], [chat(`rx-bad-${name}-chat`, texts.map((value, index) => message(`rx-bad-${name}`, index, `${value} [[end:${index}]]`)))]) })
+/** A card of one message of 40,000 characters. */
+const wide = (count, variant) => ({ final: `${count ? '«' : 'end:'}${variant}`,
+    card: card(`rx-wide-${variant}`, rules[count], [chat(`rx-wide-${variant}-chat`, [message(`rx-wide-${variant}`, 1, text(40_000, variant))])]) })
 const nested = rule('^(\\w+\\s?)+$', '<b>$&</b>'), unclosed = rule('<status>(.|\\n)*?</status>', '')
 // Looks at the whole text before and after every line break. Some engines of the page need a thousand times longer for it than for the 240 rules above.
 const around = rule('(?<=<note>[\\s\\S]*)\\n(?=[\\s\\S]*</note>)', '<br>')
 // The same behind a lookahead, which leaves no quicker way.
 const ahead = rule('^(?!\\*)(\\w+\\s?)+$', '<b>$&</b>')
 const open = `<status>${text(8000, 3).replaceAll(/<\/?status>|\[\[end:\d+\]\]/g, '')}`
-export const bad = {
-    plain: { rows: lines.length, card: badly('plain', undefined, lines) },
+/** What `baselineMeasure.mjs` opens as `written`. */
+export const written = {
+    plain: badly('plain', undefined, lines),
     // 30 letters in six words before the first comma: 2^24 ways.
-    clause: { rows: 1, card: badly('clause', nested, ['Nobody answered the old keeper today, so she knocked again.']) },
-    nested: { rows: lines.length, card: badly('nested', nested, lines) },
-    aheadClause: { rows: 1, card: badly('aheadClause', ahead, ['Nobody answered the old keeper today, so she knocked again.']) },
-    aheadNested: { rows: lines.length, card: badly('aheadNested', ahead, lines) },
-    unclosed: { rows: 1, card: badly('unclosed', unclosed, [open]) },
-    around: { rows: 1, card: badly('around', around, [text(8000, 2).replace(/\[\[end:\d+\]\]/, '')]) },
+    clause: badly('clause', nested, ['Nobody answered the old keeper today, so she knocked again.']),
+    nested: badly('nested', nested, lines),
+    aheadClause: badly('aheadClause', ahead, ['Nobody answered the old keeper today, so she knocked again.']),
+    aheadNested: badly('aheadNested', ahead, lines),
+    unclosed: badly('unclosed', unclosed, [open]),
+    around: badly('around', around, [text(8000, 2).replace(/\[\[end:\d+\]\]/, '')]),
+    'long without rules': wide(0, 249_000),
+    'long with 240 rules': wide(240, 249_240),
+    // By now only the text is new.
+    'another long with 240 rules': wide(240, 249_480),
 }
-
-/** Cards of one message with 40,000 characters. */
-export const large = { none: { count: 0, variant: 1 }, rules: { count: 240, variant: 2 }, others: { count: 240, variant: 3 } }
-const largeCard = name => card(`rx-large-${name}`, rules[large[name].count], [chat(`rx-large-${name}-chat`, [message(`rx-large-${name}`, 1, text(40_000, 900_000 + large[name].variant))])])
 
 const counts = [240, 20, 0]
 export const cards = {
@@ -149,8 +154,6 @@ export const cards = {
     first: () => [fresh(240), fresh(0)],
     chat: () => counts.map(long),
     exact: () => counts.map(long),
-    bad: () => Object.values(bad).map(value => value.card),
-    large: () => Object.keys(large).map(largeCard),
 }
 
 /** A reply of about 8,000 characters in parts of about 25. A mark such as `w0012` begins every piece; `marks` says which part completes it. */

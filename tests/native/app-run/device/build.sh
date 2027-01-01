@@ -14,7 +14,7 @@ env "CARGO_TARGET_${upper}_LINKER=$chain/bin/${target}28-clang" "CC_${target//-/
   BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$chain/sysroot" cargo build --locked --release --target "$target" --manifest-path "$here/host/Cargo.toml" --target-dir "$work/target"
 cp "$work/target/$target/release/app-run-host" "$out/app-run-host"
 
-for entry in run device/measure regexMeasure device/selftest; do node "$here/bundle.mjs" "$here/../$entry.mjs" "$out/$(basename "$entry").js"; done
+for entry in run device/measure device/selftest; do node "$here/bundle.mjs" "$here/../$entry.mjs" "$out/$(basename "$entry").js"; done
 
 mkdir -p "$work/classes" "$work/dex"
 javac --release 11 -cp "$platform/android.jar" -d "$work/classes" "$here/relay/Relay.java"
