@@ -38,6 +38,9 @@ fn kind() -> Kind {
     })
 }
 
-/// Whether the scripts of `engine` may load what `string.dump` made, as they may in the page. Lua does not check such a
-/// package, and a damaged one breaks the engine that runs it. Where that breaks the app too, nothing may allow it.
-pub(super) fn packed(engine: &dyn Engine) -> bool { engine.about().isolated }
+/// Whether the scripts of `engine` may load what `string.dump` made. Such a script can break its engine, so nothing may allow
+/// it where that breaks the app.
+pub(super) fn packed(engine: &dyn Engine) -> bool {
+    const ALLOWED: bool = false;
+    ALLOWED && engine.about().isolated
+}

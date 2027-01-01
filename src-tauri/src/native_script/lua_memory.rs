@@ -1,7 +1,7 @@
 //! The two Lua worker pools share one allowance. Allocation only locks the idle
 //! list under pressure. Each Lua state is dropped on its own pinned worker.
-//! An engine that counts all memory it holds ([`risunest_lua_engine::MemoryCount::Whole`]) stands here with more than its
-//! script uses.
+//! An engine that counts all memory it holds ([`risunest_lua_engine::MemoryCount::Whole`]) gives nothing back before
+//! that, so an idle one stands here with the most it ever needed.
 use super::{Command, EngineKey, Worker};
 use risunest_lua_engine::MemoryBudget;
 use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak, mpsc,

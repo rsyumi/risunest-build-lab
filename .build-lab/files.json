@@ -6709,18 +6709,6 @@
       "sha256": "8640a4fb9f161e1f6fdf3dcddf72fb5dcfb5af7e9710c1a10499c48cb1ffc75a"
     },
     {
-      "path": "crates/lua-box/guest/packed/guest.br",
-      "mode": "100644",
-      "bytes": 545121,
-      "sha256": "f7dc9d1d6c64361dbc87a484624f26a722e91d4d27c83abad37be60fc9076f92"
-    },
-    {
-      "path": "crates/lua-box/guest/packed/guest.json",
-      "mode": "100644",
-      "bytes": 17196,
-      "sha256": "80ae05324231000f037b3f2612c938244081b6c27f47cec0d5f0dd624e75df2f"
-    },
-    {
       "path": "crates/lua-box/guest/src/lib.rs",
       "mode": "100644",
       "bytes": 11201,
@@ -6765,8 +6753,8 @@
     {
       "path": "crates/lua-box/src/tests.rs",
       "mode": "100644",
-      "bytes": 33881,
-      "sha256": "0dbb57c3fe4c9c7a3b97ad550a5ddd69376d4b874a77413d0f209e00738b8379"
+      "bytes": 34471,
+      "sha256": "b13dc5c341b85fa5a957009b76ede11b75fb543b875edb52b545389b9e516ec6"
     },
     {
       "path": "crates/lua-box/src/watch.rs",
@@ -17121,20 +17109,20 @@
     {
       "path": "src-tauri/src/native_script/lua_edit_tests.rs",
       "mode": "100644",
-      "bytes": 198110,
-      "sha256": "3675deaf0d07921be716715bdaac980ed4218ab643f93c58cacf31b268d4a792"
+      "bytes": 192359,
+      "sha256": "3d345a33d1499f6f210809b045bb450c4ba1d12be8481c69834cd3031d7634f9"
     },
     {
       "path": "src-tauri/src/native_script/lua_engines.rs",
       "mode": "100644",
-      "bytes": 1708,
-      "sha256": "4372b9b39f384466a53bf553a32be024aa9db2f8f3cf8e73e402a061e21b1a3e"
+      "bytes": 1680,
+      "sha256": "c88841319532ab48f61b7cf64f09fdc5aa61678e7d9a6046fea8cf27d4edd474"
     },
     {
       "path": "src-tauri/src/native_script/lua_memory.rs",
       "mode": "100644",
-      "bytes": 12114,
-      "sha256": "b1807e182f2f23957b0a4817a92fbfe17d8bd21d764dbf5029a2b10a632b2102"
+      "bytes": 12159,
+      "sha256": "01a48c3036105d841e5362b6e68342792474c968a4a011861f5dc55226452777"
     },
     {
       "path": "src-tauri/src/native_script/lua_model_call.rs",
@@ -17169,8 +17157,8 @@
     {
       "path": "src-tauri/src/native_script/lua_thread.rs",
       "mode": "100644",
-      "bytes": 54700,
-      "sha256": "7a31baf4376046f84df17a5423cda9648c0b5bdba212a3907df6e6087a904265"
+      "bytes": 54248,
+      "sha256": "66efde86386b90bb8d9c24dc0d32363c4e3dbeae590ddf0ebf5466e289b6862f"
     },
     {
       "path": "src-tauri/src/native_script/lua_value_helpers.lua",

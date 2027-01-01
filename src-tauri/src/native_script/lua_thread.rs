@@ -684,21 +684,17 @@ mod tests {
 
     #[test]
     fn shared_lua_memory_limits_new_work_without_interrupting_a_waiting_owner() {
-        let memory = memory::Memory::new(64 << 20);
+        let memory = memory::Memory::new(16 << 20);
         let pool = || LuaThread::spawn_in(config(), locale::pin, memory.clone()).unwrap();
         let (send, display) = (pool(), pool());
-        let submit = |code: &str| response_once(display.submit(job(code, LuaDeadline::Listener, &budget())).ok().unwrap());
-        // What an engine needs before its script runs.
-        assert_eq!(count(submit("function onStart(id) return 1 end")), 1.0);
-        let engine = memory.usage().used_bytes;
-        memory.clear_idle();
         let owner = "onStart = async(function(id) sleep(id, 600000):await()
-            local text = string.rep('y', 8000000) return #text end)";
+            local text = string.rep('y', 2000000) return #text end)";
         let (held, response) = waiting(&send, job(owner, LuaDeadline::UserStarted, &budget()));
         let pinned = memory.usage();
         assert_eq!((pinned.active, pinned.idle), (1, 0));
-        memory.resize(pinned.used_bytes + engine + (1 << 20));
-        let run = || submit("function onStart(id) local text = string.rep('x', 8000000) return #text end");
+        memory.resize(pinned.used_bytes + (1 << 20));
+        let run = || response_once(display.submit(job("function onStart(id)
+            local text = string.rep('x', 2000000) return #text end", LuaDeadline::Listener, &budget())).ok().unwrap());
         let refused = run();
         assert!(matches!(&refused, Ok(HostReply::Lua(LuaReply { value: Value::Undefined, .. }))), "{refused:?}");
         assert!(memory.usage().used_bytes <= memory.limit());
@@ -709,12 +705,12 @@ mod tests {
         assert!(matches!(&denied, Ok(HostReply::Failed { message })
             if message.as_unicode() == Some("not enough memory")), "{denied:?}");
         held.answer.send(HostAnswer::Elapsed).unwrap();
-        assert_eq!(count(response_once(response)), 8_000_000.0);
+        assert_eq!(count(response_once(response)), 2_000_000.0);
         assert_eq!(memory.usage().idle, 0);
         memory.resize(1);
         assert_eq!(memory.usage().used_bytes, 0);
-        memory.resize(64 << 20);
-        assert_eq!(count(run()), 8_000_000.0);
+        memory.resize(16 << 20);
+        assert_eq!(count(run()), 2_000_000.0);
     }
 
     const WAIT: &str = "onStart = async(function(id) sleep(id, 600000):await() end)";
@@ -1002,8 +998,7 @@ mod tests {
         assert!(LuaThread::spawn_pinned(config(), || Ok(())).is_ok());
     }
 
-    // Lua formats and parses numbers through the C locale; the pin keeps a decimal point whatever the process locale is. An
-    // engine with a C library of its own never sees that locale.
+    // Lua formats and parses numbers through the C locale; the pin keeps a decimal point whatever the process locale is.
     #[test]
     fn the_pinned_locale_keeps_a_decimal_point() {
         std::thread::spawn(|| {
@@ -1020,8 +1015,7 @@ mod tests {
                 text(&response).map(str::to_owned)
             };
             if decimal_comma() {
-                let shared = !super::super::lua_engines::engine().about().isolated;
-                assert_eq!(run().as_deref(), Some(if shared { "1,5|2,25|3,5|[0,5]" } else { "1.5|2.25|nil|[0.5]" }));
+                assert_eq!(run().as_deref(), Some("1,5|2,25|3,5|[0,5]"));
             }
             locale::pin().unwrap();
             assert_eq!(run().as_deref(), Some("1.5|2.25|nil|[0.5]"));

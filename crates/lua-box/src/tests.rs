@@ -301,7 +301,9 @@ fn an_idle_engine_gives_back_what_it_does_not_use() {
         account.most.store(0, SeqCst);
         let first = called(&mut engine, "large", &[count]);
         assert_eq!(first, called(&mut boxed_with(LARGE), "large", &[count]));
-        assert!(account.most.load(SeqCst) > fresh + 32 * MIB, "a run that needs much");
+        // A run that needs much. Naming what is free takes no memory of its own.
+        let most = account.most.load(SeqCst) / MIB;
+        assert!((36..100).contains(&most), "{most} MiB");
         idle.push(account.used());
         // A small run finds its space without what is away.
         assert_eq!(called(&mut engine, "look", &[]), said(&format!(". 1 {} {}", &format!(" {count}")[1..], (1..count.parse::<u64>().unwrap()).sum::<u64>())));
@@ -398,12 +400,23 @@ fn recursion_ends_at_the_limit_of_lua_or_of_the_stack() {
             for source in sources { assert_eq!(run(&mut engine, source), Ok(Outcome::Loaded), "{source}"); }
         }).unwrap().join().unwrap();
     }
-    // Without space for that the engine ends, and not the app.
-    let outcome = std::thread::Builder::new().stack_size(256 << 10).spawn(|| match Opened::new(setup(Vec::new())) {
-        Ok(mut engine) => run(&mut engine, "local function f() return (('x'):gsub('x', f)) end f()"),
-        Err(error) => Err(error),
+    // Without space for that the engine ends, and not the app. How much it needs depends on the compiler, so this begins a
+    // little above the part that is for the app.
+    std::thread::Builder::new().stack_size(8 * MIB).spawn(|| {
+        let mut engine = boxed(Vec::new());
+        deep(raw::end_of_stack() + 2 * MIB + (96 << 10), &mut || {
+            assert_eq!(run(&mut engine, "x = 1"), Ok(Outcome::Loaded));
+            assert_eq!(run(&mut engine, "local function f() return (('x'):gsub('x', f)) end f()"), Err(Error::Stack));
+        });
     }).unwrap().join().unwrap();
-    assert_eq!(outcome, Err(Error::Stack));
+}
+
+/// Works where the stack of this thread has come down to an address.
+#[inline(never)]
+fn deep(low: usize, work: &mut dyn FnMut()) {
+    let frame = std::hint::black_box([0_u8; 1024]);
+    if frame.as_ptr() as usize > low { deep(low, work) } else { work() }
+    std::hint::black_box(&frame);
 }
 
 /// A guest may go as deep as it can and then call the app, which needs stack for itself there.
