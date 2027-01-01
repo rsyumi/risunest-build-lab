@@ -5,8 +5,6 @@ use risunest_lua_wire::{self as wire, ask as question, operation, Opening, Read,
 use risunest_native_lua_experimental::{open_packed, start_clock, NATIVE};
 use std::{any::Any, cell::{Cell, RefCell}, time::{Duration, Instant}};
 
-mod small;
-
 /// Texts of an engine longer than this stay where they are when the app reads them.
 const NEAR: usize = 64;
 const SCRATCH: usize = 4096;
@@ -183,7 +181,7 @@ pub extern "C" fn box_call(work: u32, count: usize) -> u64 {
     assert!(count <= space.capacity(), "a message of the app");
     // The app has written all of it.
     unsafe { space.set_len(count) };
-    let read = sent(&space);
+    let mut read = sent(&space);
     match work {
         operation::OPEN => { let done = open(read.finish(Opening::read).expect("an opening")); answer(done, |out, done| wire::put_answer(out, done, |_, ()| ())) }
         operation::RUN => { let done = run(read.finish(Running::read).expect("a call")); answer(done, |out, done| wire::put_answer(out, done, wire::put_outcome)) }
@@ -192,7 +190,8 @@ pub extern "C" fn box_call(work: u32, count: usize) -> u64 {
             answer(done, |out, done| wire::put_answer(out, done, |out, said| { out.flag(said.is_some()); if let Some(said) = said { out.bytes(said); } }))
         }
         operation::ROWS => {
-            let more = sink(|sink| read.finish(|input| wire::play_events(input, sink)).expect("rows of a chat"));
+            // A reader that had enough leaves the rest unread.
+            let more = sink(|sink| wire::play_events(&mut read, sink).expect("rows of a chat"));
             MESSAGE.set(space);
             more
         }

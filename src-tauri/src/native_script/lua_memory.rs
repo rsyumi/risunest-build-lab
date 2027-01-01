@@ -1,7 +1,7 @@
 //! The two Lua worker pools share one allowance. Allocation only locks the idle
 //! list under pressure. Each Lua state is dropped on its own pinned worker.
 use super::{Command, EngineKey, Worker};
-use risunest_native_lua_experimental::MemoryBudget;
+use risunest_lua_engine::MemoryBudget;
 use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak, mpsc,
     atomic::{AtomicU64, Ordering::Relaxed}}, thread::ThreadId};
 

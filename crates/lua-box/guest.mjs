@@ -13,7 +13,6 @@ import { brotliCompressSync, constants } from 'node:zlib'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const guest = 'crates/lua-box/guest'
 const script = 'crates/lua-box/make-guest.sh'
-const keepAddress = 'crates/lua-box/keep-address.mjs'
 const archive = `${guest}/packed/guest.br`
 const list = `${guest}/packed/guest.json`
 
@@ -57,7 +56,7 @@ function stage(to) {
 // What went into the guest: the files that the compiler lists, the C files of the packages it has read, manifests, lock file, script.
 function used(work) {
   const from = `${work}/source`
-  const read = new Set([script, keepAddress, `${guest}/Cargo.lock`])
+  const read = new Set([script, `${guest}/Cargo.lock`])
   for (const list of files(`${work}/target`).filter(file => file.endsWith('.d'))) {
     for (const [, file] of readFileSync(list, 'utf8').matchAll(/^(\S+):$/gm)) {
       const name = path.posix.relative(from, path.posix.resolve(from, guest, file))

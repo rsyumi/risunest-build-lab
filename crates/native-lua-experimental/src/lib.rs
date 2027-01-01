@@ -40,21 +40,10 @@ struct Budget {
     deadline: Instant,
     cancellation: Cancellation,
     terminal: Option<Terminal>,
-    /// What may still be converted before the next look at the clock: a value, or 4 KiB, for each.
-    unwatched: usize,
 }
 
 impl Budget {
-    /// Takes a value of `bytes` from what may be converted without a look at the clock. Tells whether that was enough.
-    fn spend(&mut self, bytes: usize) -> bool {
-        let cost = 1 + (bytes >> 12);
-        let enough = cost <= self.unwatched && self.terminal.is_none() && !self.cancellation.is_cancelled();
-        self.unwatched = self.unwatched.saturating_sub(cost);
-        enough
-    }
-
     fn check(&mut self) -> Option<Terminal> {
-        self.unwatched = 64;
         if self.terminal.is_none() {
             self.terminal = if self.cancellation.is_cancelled() {
                 Some(Terminal::Cancelled)
@@ -286,7 +275,7 @@ impl Runtime {
         }
         let deadline = Instant::now().checked_add(duration).ok_or_else(|| mlua::Error::runtime("invalid deadline"))?;
         self.lua.arm_terminal_budget(deadline, cancellation.flag().clone())?;
-        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None, unwatched: 0 });
+        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None });
         if let Some(reason) = self.terminal() {
             self.retire(reason);
             return Err(mlua::Error::runtime("invocation already terminated"));
@@ -355,7 +344,7 @@ impl Runtime {
         if args.len() > self.limits.values.nodes { return Err(mlua::Error::runtime("scalar argument limit exceeded")); }
         let deadline = Instant::now().checked_add(duration).ok_or_else(|| mlua::Error::runtime("invalid deadline"))?;
         self.lua.arm_terminal_budget(deadline, cancellation.flag().clone())?;
-        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None, unwatched: 0 });
+        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None });
         let result = (|| {
             let conversion = ScalarConversion::new(&self.lua, &self.budget, self.limits.values);
             conversion.rejection(name)?;
@@ -530,7 +519,7 @@ impl Runtime {
         }
         let deadline = Instant::now().checked_add(duration).ok_or_else(|| mlua::Error::runtime("invalid deadline"))?;
         self.lua.arm_terminal_budget(deadline, cancellation.flag().clone())?;
-        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None, unwatched: 0 });
+        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None });
         let result = (|| {
             let arguments = encoded.iter().map(|bytes| self.lua.create_string(bytes).map(Value::String)).collect::<mlua::Result<Vec<_>>>()?;
             let thread = self.lua.create_thread(listen)?;
@@ -562,7 +551,7 @@ impl Runtime {
         }
         let deadline = Instant::now().checked_add(duration).ok_or_else(|| mlua::Error::runtime("invalid deadline"))?;
         self.lua.arm_terminal_budget(deadline, cancellation.flag().clone())?;
-        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None, unwatched: 0 });
+        *self.budget.borrow_mut() = Some(Budget { deadline, cancellation, terminal: None });
         let result = (|| {
             let arguments = [&name].into_iter().chain(&encoded).map(|bytes| self.lua.create_string(bytes).map(Value::String))
                 .collect::<mlua::Result<Vec<_>>>()?;

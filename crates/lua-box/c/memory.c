@@ -1,5 +1,5 @@
 /* The memory of an engine. It grows inside reserved addresses, and moves to a larger reservation when they are full.
-   The generated code reads the address again wherever the memory may have grown: keep-address.mjs sees to that.
+   Only for WASM_RT_USE_MMAP=0: otherwise the generated code takes the address for fixed.
    Nothing here ends the process: what the host or the system refuses is an allocation that fails inside the engine. */
 #include "wasm-rt.h"
 #include "memory.h"
@@ -30,23 +30,6 @@ static uint8_t* block(size_t bytes) {
   return data;
 }
 
-#ifdef LUA_BOX_MOVING_MEMORY
-/* For tests. Every growth moves the memory. The old addresses stay taken without access, so that any use of them ends the
-   process. */
-#include <stdlib.h>
-static bool stays(size_t old, size_t bytes) { (void)old; (void)bytes; return false; }
-static void leave(void* at, size_t bytes) {
-#ifdef _WIN32
-  if (!VirtualFree(at, bytes, MEM_DECOMMIT)) abort();
-#else
-  if (mmap(at, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
-#endif
-}
-#else
-static bool stays(size_t old, size_t bytes) { return room(bytes) == room(old); }
-static void leave(void* at, size_t bytes) { release(at, bytes); }
-#endif
-
 void wasm_rt_allocate_memory(wasm_rt_memory_t* memory, uint64_t pages, uint64_t most, bool is64, uint32_t page) {
   size_t bytes = (size_t)(pages * page);
   *memory = (wasm_rt_memory_t){ .page_size = page, .max_pages = most, .is64 = is64 };
@@ -58,11 +41,11 @@ void wasm_rt_allocate_memory(wasm_rt_memory_t* memory, uint64_t pages, uint64_t 
 }
 
 static bool grow(wasm_rt_memory_t* memory, size_t old, size_t bytes) {
-  if (stays(old, bytes)) return commit(memory->data + old, bytes - old);
+  if (room(bytes) == room(old)) return commit(memory->data + old, bytes - old);
   uint8_t* data = block(bytes);
   if (!data) return false;
   memcpy(data, memory->data, old);
-  leave(memory->data, room(old));
+  release(memory->data, room(old));
   memory->data = data;
   return true;
 }

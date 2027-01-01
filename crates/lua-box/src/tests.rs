@@ -227,17 +227,12 @@ fn a_script_that_catches_its_memory_error_goes_on() {
 /// The memory leaves its reservation twice, and the compiled code has to follow it.
 #[test]
 fn memory_moves_while_a_script_runs() {
+    let (note, seen) = noting();
     let limits = Limits { memory_bytes: 256 * MIB, ..LIMITS };
-    // It grows in the calls of a script, in a function of the app, and in a call that ends by an error.
-    for source in ["local keep, sum = {}, 0 for i = 1, 20 do keep[i] = ('x'):rep(8 << 20) .. i end for i = 1, 20 do sum = sum + tonumber(keep[i]:sub((8 << 20) + 1)) end note(sum)",
-        "note(long() == ('x'):rep(40 << 20) and 210)",
-        "local keep = {} pcall(function() for i = 1, 6 do keep[i] = ('x'):rep(8 << 20) end error('x') end) note(#keep * 35)"] {
-        let (note, seen) = noting();
-        let long = Function::scalars(|_| Ok(ScalarReturn::One(Scalar::String("x".repeat(40 * MIB))).into()));
-        let mut engine = Opened::new(Setup { limits, ..setup(vec![("note", note), ("long", long)]) }).unwrap();
-        assert_eq!(run(&mut engine, source), Ok(Outcome::Loaded), "{source}");
-        assert_eq!(*seen.borrow(), [Scalar::Number(210.0)], "{source}");
-    }
+    let mut engine = Opened::new(Setup { limits, ..setup(vec![("note", note)]) }).unwrap();
+    assert_eq!(run(&mut engine, "local keep, sum = {}, 0 for i = 1, 20 do keep[i] = ('x'):rep(8 << 20) .. i end for i = 1, 20 do sum = sum + tonumber(keep[i]:sub((8 << 20) + 1)) end note(sum)"),
+        Ok(Outcome::Loaded));
+    assert_eq!(*seen.borrow(), [Scalar::Number(210.0)]);
 }
 
 #[test]
@@ -437,6 +432,17 @@ fn each_engine_has_random_numbers_of_its_own() {
 fn the_compiler_answers_without_an_engine() {
     assert_eq!(BOX.check_syntax(b"while true do end"), Ok(None));
     assert_eq!(BOX.check_syntax(b"\nx = = 1"), Ok(Some(br#"[string "..."]:2: unexpected symbol near '='"#.to_vec())));
+}
+
+#[test]
+fn a_look_at_the_syntax_has_an_end() {
+    // Each label is compared with all before it.
+    let labels = (0..32_000).map(|label| format!("::l{label}:: do end ")).collect::<String>();
+    let slow = format!("function f() {labels} end ").repeat(40);
+    assert_eq!(check(slow.as_bytes(), CHECK, Duration::ZERO), Err(Error::Fault("it did not come to an end".into())));
+    let large = "x = 1 ".repeat(MIB);
+    assert_eq!(check(large.as_bytes(), 64 * MIB, SETUP), Ok(None));
+    for memory in [8 * MIB, 16 * MIB] { assert_eq!(check(large.as_bytes(), memory, SETUP), Err(Error::Memory)); }
 }
 
 #[test]

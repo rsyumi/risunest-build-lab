@@ -7,9 +7,9 @@ mod watch;
 mod tests;
 use host::{End, Host, Run};
 use raw::Guest;
-use risunest_lua_engine::{diagnostic, About, Call, Cancellation, Engine, Error, Language, MemoryCount, Outcome, Runtime, Services, Setup, Terminal, ValueLimits};
+use risunest_lua_engine::{diagnostic, About, Call, Cancellation, Engine, Error, Language, MemoryBudget, MemoryCount, Outcome, Runtime, Services, Setup, Terminal, ValueLimits};
 use risunest_lua_wire::{self as wire, operation, Read, Reader, Writer};
-use std::{panic::{catch_unwind, AssertUnwindSafe}, time::{Duration, Instant}};
+use std::{panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Arc}, time::{Duration, Instant}};
 use watch::Watched;
 
 /// Lua 5.4, where a fault of the engine ends only the runtime.
@@ -19,6 +19,8 @@ pub static BOX: &dyn Engine = &Boxed;
 const MARGIN: Duration = Duration::from_secs(1);
 /// The time for the work that has no limit of its own: opening and a look at the syntax.
 const SETUP: Duration = Duration::from_secs(60);
+/// The memory for a look at the syntax, as much as the app gives a script.
+const CHECK: usize = 256 << 20;
 
 struct Boxed;
 
@@ -29,11 +31,23 @@ impl Engine for Boxed {
 
     fn open(&self, setup: Setup<'_>) -> Result<Box<dyn Runtime>, Error> { Opened::new(setup).map(|opened| Box::new(opened) as _) }
 
-    fn check_syntax(&self, chunk: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let guest = start(Host::new(Vec::new(), Services::default(), ValueLimits { utf8_bytes: 1 << 20, ..ValueLimits::default() }, None))?;
-        ask(&guest, SETUP, &Cancellation::default(), operation::SYNTAX, |out| out.bytes(chunk),
-            |input| if input.flag()? { input.owned_bytes().map(Some) } else { Ok(None) }).map_err(stuck)
-    }
+    fn check_syntax(&self, chunk: &[u8]) -> Result<Option<Vec<u8>>, Error> { check(chunk, CHECK, SETUP) }
+}
+
+/// What a look at the syntax has left of its memory.
+struct Left(AtomicUsize);
+impl MemoryBudget for Left {
+    fn try_reserve(&self, bytes: usize) -> bool { self.0.fetch_update(Relaxed, Relaxed, |left| left.checked_sub(bytes)).is_ok() }
+    fn release(&self, bytes: usize) { self.0.fetch_add(bytes, Relaxed); }
+}
+
+fn check(chunk: &[u8], memory: usize, time: Duration) -> Result<Option<Vec<u8>>, Error> {
+    let limits = ValueLimits { utf8_bytes: 1 << 20, ..ValueLimits::default() };
+    let guest = start(Host::new(Vec::new(), Services::default(), limits, Some(Arc::new(Left(memory.into())))))?;
+    let said = ask(&guest, time, &Cancellation::default(), operation::SYNTAX, |out| out.bytes(chunk),
+        |input| if input.flag()? { input.owned_bytes().map(Some) } else { Ok(None) }).map_err(stuck)?;
+    // The compiler says so itself when it gets no more memory, which is no verdict on the text.
+    if said.is_some() && guest.host().refused.get() { Err(Error::Memory) } else { Ok(said) }
 }
 
 /// How the work of a guest ended other than with its answer.

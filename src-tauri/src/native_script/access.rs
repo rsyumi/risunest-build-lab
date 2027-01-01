@@ -2,7 +2,7 @@ use crate::persistent_store::{PersistentStore, StoreError};
 use crate::native_log::CommandFailure;
 use super::lua_variables::{assigned_from_ir, BindingPolicy, RawOperation, RawVariables, ScopeKind, VariableFinish, VariableReader};
 use super::lua_view::{ir_value, Assigned};
-use risunest_native_lua_experimental::{ValueLimits, VariableValue};
+use risunest_lua_engine::{ValueLimits, VariableValue};
 use crate::persistent_store::script_access::{self as store_access, ExistenceFence, FrozenAttempt, MessageFence, ReadView, Resolution, Splice};
 pub(crate) use crate::persistent_store::script_access::{RecoveryIssue, Target};
 use risunest_records::edits::relative_index;
