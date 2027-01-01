@@ -1,15 +1,20 @@
 diff --git a/crates/native-lua-experimental/src/conversion.rs b/crates/native-lua-experimental/src/conversion.rs
-index 8fd7f484b..124c1b549 100644
+index 8fd7f484b..9eba15139 100644
 --- a/crates/native-lua-experimental/src/conversion.rs
 +++ b/crates/native-lua-experimental/src/conversion.rs
-@@ -35,8 +35,14 @@ impl<'a> Conversion<'a> {
+@@ -35,8 +35,19 @@ impl<'a> Conversion<'a> {
          Ok(())
      }
  
-+    /// Counts a value of `bytes`, and looks at the clock when enough has been converted since the last look.
++    /// Stands before the conversion of `bytes`. Looks at the clock when enough has been converted since the last look, and so
++    /// both before and after a long text.
 +    pub fn step(&self, bytes: usize) -> mlua::Result<()> {
-+        if self.budget.borrow_mut().as_mut().is_some_and(|budget| budget.goes_on(bytes)) { return Ok(()); }
-+        self.check()
++        let spend = || self.budget.borrow_mut().as_mut().is_some_and(|budget| budget.spend(bytes));
++        if !spend() {
++            self.check()?;
++            spend();
++        }
++        Ok(())
 +    }
 +
      fn node<E: de::Error>(&self) -> Result<(), E> {
@@ -18,7 +23,7 @@ index 8fd7f484b..124c1b549 100644
          let next = self.nodes.get().checked_add(1)
              .filter(|n| *n <= self.limits.nodes).ok_or_else(|| E::custom("JSON value limit exceeded"))?;
          self.nodes.set(next);
-@@ -44,7 +50,7 @@ impl<'a> Conversion<'a> {
+@@ -44,7 +55,7 @@ impl<'a> Conversion<'a> {
      }
  
      fn bytes<E: de::Error>(&self, length: usize) -> Result<(), E> {
@@ -27,7 +32,7 @@ index 8fd7f484b..124c1b549 100644
          let next = self.bytes.get().checked_add(length)
              .filter(|n| *n <= self.limits.utf8_bytes).ok_or_else(|| E::custom("JSON UTF-8 byte limit exceeded"))?;
          self.bytes.set(next);
-@@ -219,6 +225,7 @@ mod tests {
+@@ -219,6 +230,7 @@ mod tests {
                  deadline: if cancelled { Instant::now() + Duration::from_secs(1) } else { Instant::now() },
                  cancellation,
                  terminal: None,
@@ -35,26 +40,26 @@ index 8fd7f484b..124c1b549 100644
              })));
              let conversion = Conversion::new(&lua, &budget, ValueLimits::default());
              assert!(conversion.decode(Value::Boolean(true)).is_err());
-@@ -226,4 +233,17 @@ mod tests {
+@@ -226,4 +238,17 @@ mod tests {
              assert!(conversion.encode(&Json::Bool(true)).is_err());
          }
      }
 +
 +    #[test]
 +    fn a_long_conversion_looks_at_the_clock_by_what_it_has_converted() {
-+        for (bytes, passed) in [(0, 64), (64 << 10, 3), (1 << 20, 0)] {
++        for (first, next, passed) in [(0, 0, 63), (64 << 10, 64 << 10, 2), (0, 1 << 20, 0), (1 << 20, 0, 0)] {
 +            let lua = Lua::new();
 +            let deadline = Instant::now() + Duration::from_secs(60);
 +            let budget = Rc::new(RefCell::new(Some(Budget { deadline, cancellation: Cancellation::default(), terminal: None, unwatched: 0 })));
 +            let conversion = Conversion::new(&lua, &budget, ValueLimits::default());
-+            conversion.step(bytes).unwrap();
++            conversion.step(first).unwrap();
 +            budget.borrow_mut().as_mut().unwrap().deadline = Instant::now();
-+            assert_eq!((0..1000).position(|_| conversion.step(bytes).is_err()), Some(passed), "{bytes} bytes");
++            assert_eq!((0..1000).position(|_| conversion.step(next).is_err()), Some(passed), "{first} and then {next} bytes");
 +        }
 +    }
  }
 diff --git a/crates/native-lua-experimental/src/lib.rs b/crates/native-lua-experimental/src/lib.rs
-index 9b0b07dfc..290ebe2c4 100644
+index 9b0b07dfc..f1edaa2fe 100644
 --- a/crates/native-lua-experimental/src/lib.rs
 +++ b/crates/native-lua-experimental/src/lib.rs
 @@ -48,10 +48,21 @@ struct Budget {
@@ -66,12 +71,12 @@ index 9b0b07dfc..290ebe2c4 100644
  }
  
  impl Budget {
-+    /// Whether a value of `bytes` may be converted without a look at the clock.
-+    fn goes_on(&mut self, bytes: usize) -> bool {
++    /// Takes a value of `bytes` from what may be converted without a look at the clock. Tells whether that was enough.
++    fn spend(&mut self, bytes: usize) -> bool {
 +        let cost = 1 + (bytes >> 12);
-+        let on = cost <= self.unwatched && self.terminal.is_none() && !self.cancellation.is_cancelled();
-+        if on { self.unwatched -= cost; }
-+        on
++        let enough = cost <= self.unwatched && self.terminal.is_none() && !self.cancellation.is_cancelled();
++        self.unwatched = self.unwatched.saturating_sub(cost);
++        enough
 +    }
 +
      fn check(&mut self) -> Option<Terminal> {

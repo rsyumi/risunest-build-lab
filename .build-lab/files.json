@@ -999,8 +999,8 @@
     {
       "path": "benchmarks/lua-wall/variants/clock.patch",
       "mode": "100644",
-      "bytes": 10239,
-      "sha256": "01236711ff2d91b2fd612ab969bae3a94fa563dca305bb74b45572ae869d90a5"
+      "bytes": 10489,
+      "sha256": "646b121e6ab53521de42cd42855bb4ac8bef6ea0b8b6b8a50f0a8965c2521452"
     },
     {
       "path": "benchmarks/lua-wall/variants/finds.patch",
