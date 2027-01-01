@@ -39,6 +39,8 @@ globalThis.__tick = () => {
     return 0
 }
 const stopTimer = handle => { if (handle) timers.delete(handle.id ?? handle) }
+// The engine knows no language, so it would leave out the commas of an English number.
+Number.prototype.toLocaleString = function () { return String(this).replace(/^-?\d+/, whole => whole.replace(/\B(?=(\d{3})+$)/g, ',')) }
 Object.assign(globalThis, {
     setTimeout: (run, ms, ...values) => timer(run, ms, false, values), clearTimeout: stopTimer,
     setInterval: (run, ms, ...values) => timer(run, ms, true, values), clearInterval: stopTimer,

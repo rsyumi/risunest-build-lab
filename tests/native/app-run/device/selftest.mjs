@@ -17,6 +17,7 @@ const text = 'Hafen 항구 ⚓ 🛶'
 assert.equal(Buffer.from(Buffer.from(text).toString('base64'), 'base64').toString(), text)
 assert.equal(createHash('sha256').update('abc').digest('hex'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
 assert.equal(crc32(Buffer.from('xx123456789x').subarray(2, 11)), 0xcbf43926, 'a part of an array is its own bytes')
+assert.deepEqual([3_723, 200, 1_234_567].map(value => value.toLocaleString('en-US')), ['3,723', '200', '1,234,567'])
 assert.deepEqual({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] })
 assert.equal((() => 1).toString(), '() => 1', 'a function keeps its source')
 assert.equal(new URL('../b/c?d', 'http://127.0.0.1:81/a/x/y').href, 'http://127.0.0.1:81/a/b/c?d')
