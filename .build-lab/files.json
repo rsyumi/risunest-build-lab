@@ -1005,8 +1005,8 @@
     {
       "path": "benchmarks/lua-wall/late/src/main.rs",
       "mode": "100644",
-      "bytes": 4240,
-      "sha256": "917b016c3e44afabba145bb592d089ae5fa3b69eae415ec1f05fbe1d355e3291"
+      "bytes": 4325,
+      "sha256": "dadffc3266c76733f77c45deee5768c132abdd2005872587c8baca6ce6b4fb09"
     },
     {
       "path": "benchmarks/lua-wall/page.mjs",

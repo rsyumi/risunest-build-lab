@@ -1,7 +1,7 @@
 //! How long after its deadline or its cancellation a script ends that converts large values all the time.
 use risunest_lua_box::BOX;
 use risunest_lua_engine::{Call, Cancellation, Engine, Function, Held, Js, Limits, Node, Outcome, Scalar, ScalarReturn, Services,
-    Setup, VariableReturn, VariableValue};
+    Setup, ValueLimits, VariableReturn, VariableValue};
 use risunest_native_lua_experimental::NATIVE;
 use std::{cell::Cell, rc::Rc, time::{Duration, Instant}};
 
@@ -16,7 +16,7 @@ const CASES: [(&str, &str); 7] = [
 ];
 
 fn sample(engine: &dyn Engine, source: &str, duration: Duration, cancel: bool) -> (Duration, u32) {
-    let limits = Limits { memory_bytes: 256 << 20, ..Limits::default() };
+    let limits = Limits { memory_bytes: 256 << 20, values: ValueLimits { utf8_bytes: 64 << 20, ..ValueLimits::default() }, ..Limits::default() };
     let calls = Rc::new(Cell::new(0));
     let seen = || { let calls = calls.clone(); move || calls.set(calls.get() + 1) };
     let items = VariableValue::from_graph(vec![Js::Reference(0)], vec![Node::Array((0..16_000).map(|n| Js::Number(n.into())).collect())], limits.values)
