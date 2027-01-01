@@ -728,13 +728,13 @@ mod tests {
         for (pattern, text, most) in [
             // Another text in the group at each place, with a row for each round.
             (r"(\w{10}) (?:\w+ ){1,40}?\1", words(2000), 300_000),
-            (r"([^ ]{8,} )(?=[^]*\1)", words(100), 30_000),
+            (r"([^ ]{8,} )(?=[^]*\1)", words(100), 24_000),
             // A place in another round each time.
             (r"(?:\w{10} ){1,400}?#", words(1000) + &";".repeat(20_000) + "#", 600_000),
             // One text, whose attempts are all noted once.
-            (r"^(.+)$(?=[^]*^\1$)", words(300).replace(' ', "\n"), 30_000),
+            (r"^(.+)$(?=[^]*^\1$)", words(300).replace(' ', "\n"), 24_000),
             // Attempts that are known again and cheap, among dear ones that are not.
-            (r"(?:[^]|[^](?![0-3])|[^](?![0-3])|[^](?![0-3]))(?:([0-3]\w{6})(?=[^]*\1;)|#)", words(100).replace(' ', ""), 30_000),
+            (r"(?:[^]|[^](?![0-3])|[^](?![0-3])|[^](?![0-3]))(?:([0-3]\w{6})(?=[^]*\1;)|#)", words(100).replace(' ', ""), 24_000),
         ] {
             let (regex, text) = (Pattern::new(pattern, "m"), units(&text));
             let asked = Arc::new(Mutex::new(Vec::new()));
