@@ -11601,8 +11601,8 @@
     {
       "path": "scripts/testNative.mjs",
       "mode": "100644",
-      "bytes": 9407,
-      "sha256": "6686b86254de84b52d599bf2252af5b5871306bb2e9ed6d042e04c624dd6f98c"
+      "bytes": 9439,
+      "sha256": "82a510608a672a291a06c2c3ffdd9f4686083deff3581cfa649b4b85ff571ae8"
     },
     {
       "path": "server/endpoint-registry/.gitattributes",
@@ -37386,8 +37386,8 @@
     {
       "path": ".github/workflows/lua-box-check.yml",
       "mode": "100644",
-      "bytes": 1613,
-      "sha256": "428dc78f31b983486ee7325b7b2fde4ad7328e5ad6dba4cd303804bb4eeb1a5a",
+      "bytes": 1644,
+      "sha256": "77408333ea913571b9479f5e7fd72b29316565f926051e79844d02cb1bb2db0e",
       "reason": "private-control-or-generated"
     },
     {
