@@ -15885,8 +15885,8 @@
     {
       "path": "src-tauri/src/native_generation/interaction_tests.rs",
       "mode": "100644",
-      "bytes": 63041,
-      "sha256": "1d37b792fef1561a394da7ed2bda51d39ae07f1f5e1382685511f4aa5487a093"
+      "bytes": 64350,
+      "sha256": "6dd960382c8d250706b0df64b90aa53b8d10323b24f48a65839b03bea3c26610"
     },
     {
       "path": "src-tauri/src/native_generation/legacy_instruct_transport.rs",

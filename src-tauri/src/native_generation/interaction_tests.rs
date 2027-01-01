@@ -9,6 +9,8 @@ use crate::persistent_store::{RootMutation, WorkingSetCommit};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::mpsc;
+use tokio::sync::oneshot;
 
 const DOCUMENT: &str = "00000000-0000-0000-0000-000000000001";
 const AGENT: &str = "Mozilla/5.0 (Synthetic) RisuNest-command-test";
@@ -34,6 +36,9 @@ fn stored_database(mut database: Value) -> (tempfile::TempDir, Store) {
 fn lock(store: &Store) -> MutexGuard<'_, PersistentStore> { store.lock().unwrap_or_else(PoisonError::into_inner) }
 
 fn conversation(store: &PersistentStore) -> Value { store.read_conversation("character", "conversation", None).unwrap().unwrap().value }
+
+/// Whether the script of a `later` change has stored that it waits.
+fn waits(store: &PersistentStore) -> bool { conversation(store)["scriptstate"]["$waiting"] == "1" }
 
 fn seen(store: &PersistentStore) -> Value {
     let conversation = conversation(store);
@@ -142,8 +147,13 @@ struct Page {
     operation: String,
     answers: Arc<Mutex<VecDeque<String>>>,
     during: Arc<Mutex<Option<Value>>>,
-    /// `during` comes a moment after the run stored the variable `waiting`, not at its first dialog.
+    /// `during` comes in a wait of the script that stored the variable `waiting`, not at its first dialog.
     later: bool,
+    /// `during` comes in a loop of the script, which waits once before it.
+    loops: bool,
+    /// The script of a `later` change reads the store after a wait only once it gets a turn, which ends with the read, or once
+    /// nobody is left to give one. So the change is never too late, however short the wait is.
+    turns: Arc<Mutex<Option<mpsc::Receiver<oneshot::Sender<()>>>>>,
     /// What another writer stores right before the next commit.
     unread: Arc<Mutex<Option<Value>>>,
     events: Arc<Mutex<Vec<Value>>>,
@@ -164,7 +174,7 @@ struct Page {
 impl Page {
     fn new(store: &Store) -> Self {
         crate::native_generation::commands::host_init(AGENT).unwrap();
-        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false, unread: Arc::default(),
+        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false, loops: false, turns: Arc::default(), unread: Arc::default(),
             events: Arc::default(), left: Arc::default(), replies: Arc::default(), twice: false, behind: Arc::default(), locked: Arc::default(), sending: Arc::default(), requests: None }
     }
 
@@ -176,7 +186,14 @@ impl Page {
         let request = InteractionRequest { operation: self.operation.clone(), character_id: target.character_id, conversation_id: target.conversation_id,
             expected_revision: store.revision().unwrap() - i64::from(behind), library_identity: target.library_identity, binding_authority: target.binding_authority, step };
         let reader = Mutex::new(store.open_native_job_store()?);
-        let reads: StoreReads = Arc::new(move |read| { read(&reader.lock().unwrap_or_else(PoisonError::into_inner)); Ok(()) });
+        let turns = Arc::clone(&self.turns);
+        let reads: StoreReads = Arc::new(move |read| {
+            let reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let turn = turns.lock().unwrap().as_ref().filter(|_| waits(&reader)).and_then(|turns| turns.recv().ok());
+            read(&reader);
+            drop(turn);
+            Ok(())
+        });
         let writer = self.locked.swap(false, Ordering::AcqRel).then(|| {
             store.set_writer_wait(Duration::from_millis(20));
             let writer = rusqlite::Connection::open(store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
@@ -215,7 +232,11 @@ impl Page {
     /// Starts the run and answers each of its replies as the client does.
     async fn follow(&self, action: &Action, host: HostCapture) -> InteractionReply {
         let pump = tokio::spawn(self.clone().serve());
-        if self.later { tokio::spawn(self.clone().disturb_later()); }
+        if self.later {
+            let (turns, taken) = mpsc::channel();
+            *self.turns.lock().unwrap() = Some(taken);
+            tokio::spawn(self.clone().disturb_later(turns));
+        }
         let this = self.clone();
         let action = action.clone();
         let mut reply = tokio::task::spawn_blocking(move || this.start(&action, host)).await.unwrap();
@@ -234,15 +255,21 @@ impl Page {
         }
     }
 
-    async fn disturb_later(self) {
-        while conversation(&lock(&self.store))["scriptstate"]["$waiting"] != "1" { tokio::time::sleep(Duration::from_millis(5)).await; }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    /// Makes a change before the script gets past its wait, and a second one once the script has read the first.
+    async fn disturb_later(self, turns: mpsc::Sender<oneshot::Sender<()>>) {
+        let script_reads = || {
+            let (turn, read) = oneshot::channel();
+            let _ = turns.send(turn);
+            async move { let _ = read.await; }
+        };
+        while !waits(&lock(&self.store)) { tokio::time::sleep(Duration::from_millis(5)).await; }
+        if self.loops { script_reads().await; }
         let during = self.during.lock().unwrap().take().unwrap();
         if during == "stop" {
             self.status(Some(Halt::Stop), Duration::ZERO).await;
         } else if during == "variable-twice" {
             change(&mut lock(&self.store), &json!("variable"));
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            script_reads().await;
             change(&mut lock(&self.store), &json!("variable-again"));
         } else if during["press"].is_object() {
             // The other writer is a script of the card.
@@ -250,7 +277,7 @@ impl Page {
         } else {
             change(&mut lock(&self.store), &during);
             if during["then"].is_object() {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                script_reads().await;
                 change(&mut lock(&self.store), &during["then"]);
             }
         }
@@ -426,6 +453,7 @@ impl Oracle {
 fn page(store: &Store, case: &Value) -> (Page, Action, HostCapture) {
     let mut page = Page::new(store);
     page.later = case["later"] == true;
+    page.loops = case["id"].as_str().unwrap().contains("-loop");
     *page.answers.lock().unwrap() = case["answers"].as_array().into_iter().flatten().map(|answer| answer.as_str().unwrap().to_owned()).collect();
     *page.during.lock().unwrap() = Some(case["during"].clone()).filter(|during| !during.is_null());
     let mut capture = host();
