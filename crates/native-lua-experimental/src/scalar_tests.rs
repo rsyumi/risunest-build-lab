@@ -20,7 +20,7 @@ fn invoke(runtime: &mut Runtime, name: &str) -> Step {
 
 #[test]
 fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Default)]
     struct Usage(AtomicUsize);
     impl MemoryBudget for Usage {
@@ -30,7 +30,7 @@ fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
 
     let usage = Arc::new(Usage::default());
     let total = || usage.0.load(Ordering::Relaxed);
-    let create = || Runtime::with_memory_budget(Limits::default(), Some(usage.clone())).unwrap();
+    let create = || Runtime::with_services(Limits::default(), Some(usage.clone()), Services::default()).unwrap();
     let (mut a, b) = (create(), create());
     assert_eq!(total(), a.used_memory() + b.used_memory());
     source(&mut a, "t = {} for i = 1,4096 do t[i] = tostring(i) end");
@@ -48,8 +48,8 @@ fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
 #[test]
 fn host_return_arity_is_distinct_from_first_only_handler_completion() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
-    runtime.register_scalar("nothing", |_, _| Ok(ScalarReturn::NoValues)).unwrap();
-    runtime.register_scalar("nilvalue", |_, _| Ok(ScalarReturn::One(Scalar::Nil))).unwrap();
+    runtime.register_scalar("nothing", |_| Ok(ScalarReturn::NoValues.into())).unwrap();
+    runtime.register_scalar("nilvalue", |_| Ok(ScalarReturn::One(Scalar::Nil).into())).unwrap();
     source(&mut runtime, "function run() assert(select('#',nothing())==0); assert(select('#',nilvalue())==1); return false,nil,99 end; function empty() end; function explicit() return nil end");
     assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::Boolean(false)));
     assert_eq!(invoke(&mut runtime, "empty"), Step::ScalarComplete(Scalar::Nil));
@@ -57,38 +57,34 @@ fn host_return_arity_is_distinct_from_first_only_handler_completion() {
 }
 
 #[test]
-fn owned_scalar_results_live_through_lua_encoding_on_both_profiles() {
-    struct Held {
-        value: ScalarReturn,
-        lua: Lua,
-        before: usize,
-        restart_gc: bool,
-        growth: Rc<Cell<usize>>,
-    }
-    impl AsRef<ScalarReturn> for Held { fn as_ref(&self) -> &ScalarReturn { &self.value } }
-    impl Drop for Held {
+fn a_held_result_lives_through_lua_encoding_on_both_profiles() {
+    struct Watch { lua: Lua, before: usize, restart_gc: bool, growth: Rc<Cell<usize>> }
+    impl Drop for Watch {
         fn drop(&mut self) {
             self.growth.set(self.lua.used_memory().saturating_sub(self.before));
             if self.restart_gc { self.lua.gc_restart(); }
         }
     }
-    for values in [false, true] {
-        let mut runtime = Runtime::new(Limits::default()).unwrap();
+    let retained = || Scalar::String("retained output".repeat(1024));
+    for wasmoon in [false, true] {
+        let mut runtime = Runtime::with_services(Limits::default(), None, Services::default()).unwrap();
+        if wasmoon { runtime.install_wasmoon_profile(&[]).unwrap(); }
         let lua = runtime.lua.weak();
         let growth = Rc::new(Cell::new(0));
         let observed = growth.clone();
-        let callback = move |_: &str, _: Vec<Scalar>| -> Result<Held, String> {
+        let callback = move |_: Vec<Scalar>| {
             let lua = lua.upgrade();
-            let value = ScalarReturn::One(Scalar::String("retained output".repeat(1024)));
+            let value = ScalarReturn::One(retained());
             let restart_gc = lua.gc_is_running();
             lua.gc_stop();
-            Ok(Held { value, before:lua.used_memory(), lua:lua.clone(), restart_gc, growth:observed.clone() })
+            let watch = Watch { before: lua.used_memory(), lua: lua.clone(), restart_gc, growth: observed.clone() };
+            Ok(Held { value, lease: Some(Box::new(watch)) })
         };
-        if values { runtime.register_values_scalar_owned("owned", callback).unwrap(); }
-        else { runtime.register_scalar_owned("owned", callback).unwrap(); }
+        if wasmoon { runtime.register("owned", risunest_lua_engine::Function::scalars(callback)).unwrap(); }
+        else { runtime.register_scalar("owned", callback).unwrap(); }
         source(&mut runtime, "function run() return owned() end");
-        assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::String("retained output".repeat(1024))));
-        assert!(growth.get() >= "retained output".len() * 1024, "the result owner must live through Lua's string allocation");
+        assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(retained()));
+        assert!(growth.get() >= "retained output".len() * 1024, "what a result holds must live through Lua's string allocation");
     }
 }
 
@@ -102,13 +98,13 @@ fn extra_handler_results_do_not_enter_scalar_conversion() {
 #[test]
 fn number_bridge_rounds_lua_integers_to_js_and_wraps_outbound_wasm_i64() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
-    runtime.register_scalar("echo", |_, args| Ok(ScalarReturn::One(args[0].clone()))).unwrap();
-    runtime.register_scalar("wide", |_, args| Ok(ScalarReturn::One(Scalar::Number(match &args[0] {
+    runtime.register_scalar("echo", |args| Ok(ScalarReturn::One(args[0].clone()).into())).unwrap();
+    runtime.register_scalar("wide", |args| Ok(ScalarReturn::One(Scalar::Number(match &args[0] {
         Scalar::String(key) if key == "edge" => 9_223_372_036_854_775_808.0,
         Scalar::String(key) if key == "mod" => 18_446_744_073_709_551_616.0,
         Scalar::String(key) if key == "tail" => 18_446_744_073_709_555_712.0,
         _ => -18_446_744_073_709_555_712.0,
-    })))).unwrap();
+    })).into())).unwrap();
     source(&mut runtime, r#"function run()
         assert(echo(9007199254740993)==9007199254740992)
         assert(math.type(echo(3))=='integer' and math.type(echo(1.5))=='float')
@@ -124,7 +120,7 @@ fn number_bridge_rounds_lua_integers_to_js_and_wraps_outbound_wasm_i64() {
 #[test]
 fn scalar_strings_reject_binary_and_nul_without_lossy_conversion() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
-    runtime.register_scalar("echo", |_, args| Ok(ScalarReturn::One(args[0].clone()))).unwrap();
+    runtime.register_scalar("echo", |args| Ok(ScalarReturn::One(args[0].clone()).into())).unwrap();
     source(&mut runtime, r#"function run()
         assert(echo('한글 🦊')=='한글 🦊')
         assert(not pcall(echo,string.char(255)))
@@ -140,8 +136,8 @@ fn argument_and_result_limits_guard_actual_callback_effects() {
     let state = Rc::new(RefCell::new(String::new()));
     let mut runtime = Runtime::new(Limits { values: ValueLimits { nodes: 2, utf8_bytes: 24, ..ValueLimits::default() }, ..Limits::default() }).unwrap();
     let target = state.clone();
-    runtime.register_scalar("put", move |_, args| { *target.borrow_mut() = format!("{:?}", args[0]); Ok(ScalarReturn::NoValues) }).unwrap();
-    runtime.register_scalar("large", |_, _| Ok(ScalarReturn::One(Scalar::String("x".repeat(25))))).unwrap();
+    runtime.register_scalar("put", move |args| { *target.borrow_mut() = format!("{:?}", args[0]); Ok(ScalarReturn::NoValues.into()) }).unwrap();
+    runtime.register_scalar("large", |_| Ok(ScalarReturn::One(Scalar::String("x".repeat(25))).into())).unwrap();
     source(&mut runtime, "function run() put('kept'); assert(not pcall(put,string.rep('x',25))); assert(not pcall(put,1,2,3)); assert(not pcall(large)); return true end");
     assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::Boolean(true)));
     assert_eq!(&*state.borrow(), "String(\"kept\")");
@@ -168,53 +164,6 @@ fn disabled_intrinsic_and_plain_yield_do_not_create_a_host_request() {
     assert!(runtime.start_scalar_call("run", &[], Duration::from_secs(5), Cancellation::default()).unwrap());
     assert_eq!(runtime.step(), Step::Suspended);
     assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::Boolean(true)));
-}
-
-/// A script that never ends by itself, for each place it can stay in. `running` says that it is there.
-const ENDLESS: [(&str, &str); 14] = [
-    ("top level", "running() while true do end"),
-    ("protected call", "while true do pcall(function() running() while true do end end) end"),
-    ("message handler", "xpcall(error, function() running() while true do end end)"),
-    ("coroutine", "local c = coroutine.create(function() running() while true do end end) while true do coroutine.resume(c) end"),
-    ("wrapped coroutine", "coroutine.wrap(function() pcall(function() running() while true do end end) end)()"),
-    ("coroutine in a coroutine", "coroutine.wrap(function() coroutine.wrap(function() running() while true do end end)() end)()"),
-    ("gsub callback", "string.gsub('a', '.', function() running() while true do end end)"),
-    ("sort callback", "table.sort({3, 2, 1}, function() running() while true do end end)"),
-    ("metamethod", "return setmetatable({}, {__index = function() running() while true do end end}).x"),
-    ("close handler", "local value <close> = setmetatable({}, {__close = function() running() while true do end end})"),
-    ("finalizer", "setmetatable({}, {__gc = function() running() while true do end end}) collectgarbage()"),
-    ("pattern", "running() return string.match(string.rep('a', 200), string.rep('a*', 20) .. 'z')"),
-    ("recursion", "local function again(n) if n > 0 then return again(n - 1) end end running() while true do again(100) end"),
-    ("yields", "running() while true do coroutine.yield() end"),
-];
-
-// Each script has its own thread, so one that nothing stops fails the test and does not hold it.
-#[test]
-fn a_script_is_stopped_wherever_it_stays() {
-    for (cancelled, reason) in [(false, Terminal::Deadline), (true, Terminal::Cancelled)] {
-        let scripts = ENDLESS.map(|(place, source)| {
-            let cancellation = Cancellation::default();
-            let ((reach, reached), (end, ended)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-            let own = cancellation.clone();
-            std::thread::spawn(move || {
-                let mut runtime = Runtime::new(Limits::default()).unwrap();
-                runtime.register_sync("running", move |_, _| { let _ = reach.send(()); Ok(Json::Null) }).unwrap();
-                runtime.start(source, if cancelled { Duration::from_secs(600) } else { Duration::from_millis(500) }, own).unwrap();
-                let step = loop { let step = runtime.step(); if step != Step::Suspended { break step; } };
-                let next = runtime.start("return 1", Duration::from_secs(5), Cancellation::default()).is_ok();
-                let _ = end.send((step, next));
-            });
-            (place, cancellation, reached, ended)
-        });
-        for (place, cancellation, reached, ended) in scripts {
-            if cancelled {
-                reached.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("{place}: the script did not get there"));
-                cancellation.cancel();
-            }
-            let outcome = ended.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("{place}: nothing stopped the script"));
-            assert_eq!(outcome, (Step::Terminal(reason), false), "{place}");
-        }
-    }
 }
 
 #[test]

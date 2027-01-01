@@ -5,7 +5,7 @@
 -- made when it entered JS, and any other Lua value stays as it was until it reaches Lua again, where `into_lua` converts
 -- it as Wasmoon's pushValue would. A Lua function JS calls runs in a Lua thread of its own and may wait there.
 local make_metatable, new_userdata, new_array, js_text, decline, is_entry, host_error, loaders, wait_until,
-    engine_ms, read_date, elapsed, traceback, used_memory = ...
+    engine_ms, read_date, elapsed, traceback, used_memory, packed = ...
 local type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable =
     type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable
 local math_type, tointeger, floor, fmod, huge = math.type, math.tointeger, math.floor, math.fmod, math.huge
@@ -669,7 +669,7 @@ debug = {
     end,
 }
 -- Text-only chunks: raise Lua's error for a function it cannot dump.
-string.dump = function() error('unable to dump given function', 0) end
+if not packed then string.dump = function() error('unable to dump given function', 0) end end
 
 -- The memory limit needs the collector, so only its reports follow the other options.
 local collect = collectgarbage

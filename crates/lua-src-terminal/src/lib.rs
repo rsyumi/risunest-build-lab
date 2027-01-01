@@ -296,7 +296,6 @@ impl Artifacts {
         }
         println!("cargo:include={}", self.include_dir.display());
         println!("cargo:lib={}", self.lib_dir.display());
-        println!("cargo:rerun-if-changed={}", concat!(env!("CARGO_MANIFEST_DIR"), "/lua-5.4.9"));
     }
 }
 

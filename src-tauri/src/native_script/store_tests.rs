@@ -978,8 +978,8 @@ fn raw_configure(access: &ScriptStoreAccess, invocation: &InvocationPermit, budg
 
 fn raw_set(access: &ScriptStoreAccess, store: &PersistentStore, invocation: &InvocationPermit,
     key: Vec<u16>, value: crate::native_script::Assigned) -> bool {
-    let limits = risunest_native_lua_experimental::Limits::default().values;
-    access.set_raw_variable(store, invocation, risunest_native_lua_experimental::VariableValue::text(key, limits), value,
+    let limits = risunest_lua_engine::Limits::default().values;
+    access.set_raw_variable(store, invocation, risunest_lua_engine::VariableValue::text(key, limits), value,
         &mut |_| Ok(())).unwrap().unwrap()
 }
 
@@ -1013,7 +1013,7 @@ fn raw_variable_flush_and_commit_receipts_keep_request_identity() {
 fn raw_live_utf16_survives_flush_while_native_metadata_normalizes_and_checks_collisions() {
     use crate::native_script::lua_variables::VariableFinish;
     use crate::native_script::Assigned;
-    use risunest_native_lua_experimental::{Limits as LuaLimits, VariableValue};
+    use risunest_lua_engine::{Limits as LuaLimits, VariableValue};
     let (_directory, mut store) = fixture();
     let pool = AccessPool::new(limits()).unwrap();
     let (access, _, invocation) = open(&store, &pool, Exposure::Full);
@@ -1041,15 +1041,15 @@ fn raw_live_utf16_survives_flush_while_native_metadata_normalizes_and_checks_col
     assert_eq!(read.text_units(), Some([0xd800].as_slice()));
     let replacement = VariableValue::text(vec![0xfffd], values);
     assert_eq!(access.raw_variable_input(&store, &invocation, &replacement, values).unwrap().unwrap().as_scalar(),
-        Some(risunest_native_lua_experimental::Scalar::String("null".into())));
+        Some(risunest_lua_engine::Scalar::String("null".into())));
     assert!(raw_set(&access, &store, &invocation, vec![0xd800], Assigned::Text("updated".into())));
     let second = access.flush_variables(&mut store, &access.next_segment().unwrap()).unwrap();
     assert!(matches!(second.status, SegmentStatus::Committed(_)));
     assert_eq!(second.error, None);
     assert_eq!(access.raw_variable_input(&store, &invocation, &isolated, values).unwrap().unwrap().as_scalar(),
-        Some(risunest_native_lua_experimental::Scalar::String("updated".into())));
+        Some(risunest_lua_engine::Scalar::String("updated".into())));
     assert_eq!(access.raw_variable_input(&store, &invocation, &replacement, values).unwrap().unwrap().as_scalar(),
-        Some(risunest_native_lua_experimental::Scalar::String("null".into())));
+        Some(risunest_lua_engine::Scalar::String("null".into())));
     let stored = conversation(&store);
     assert_eq!(stored["scriptstate"]["$�"], "updated");
     assert!(raw_set(&access, &store, &invocation, vec![0xfffd], Assigned::Text("collision".into())));
@@ -1065,7 +1065,7 @@ fn raw_live_utf16_survives_flush_while_native_metadata_normalizes_and_checks_col
 fn raw_native_collision_checks_own_undefined_before_omitting_it() {
     use crate::native_script::lua_variables::VariableFinish;
     use crate::native_script::Assigned;
-    use risunest_native_lua_experimental::{Limits as LuaLimits, VariableValue};
+    use risunest_lua_engine::{Limits as LuaLimits, VariableValue};
     for (nested, apply_all) in [(false, false), (false, true), (true, false)] {
         let (_directory, mut store) = fixture();
         let pool = AccessPool::new(limits()).unwrap();
@@ -1076,7 +1076,7 @@ fn raw_native_collision_checks_own_undefined_before_omitting_it() {
         if nested {
             let values = LuaLimits::default().values;
             let input = VariableValue::object(vec![(vec![0xd800], VariableValue::undefined(values)),
-                (vec![0xfffd], VariableValue::scalar(risunest_native_lua_experimental::Scalar::String("other".into()), values))], values);
+                (vec![0xfffd], VariableValue::scalar(risunest_lua_engine::Scalar::String("other".into()), values))], values);
             let assigned = Assigned::converted(Some(input), &budget).unwrap();
             assert!(raw_set(&access, &store, &invocation, "nested".encode_utf16().collect(), assigned));
         } else {
@@ -1159,7 +1159,7 @@ fn raw_closed_recovery_keeps_frozen_prefix_then_releases_its_graphs() {
 }
 
 fn omitted_raw_object(budget: &risunest_ir::Budget) -> crate::native_script::Assigned {
-    use risunest_native_lua_experimental::{Limits as LuaLimits, VariableValue};
+    use risunest_lua_engine::{Limits as LuaLimits, VariableValue};
     let limits = LuaLimits::default().values;
     let entries = (0..64).map(|index| (format!("{index:03}{}", "x".repeat(512)).encode_utf16().collect(),
         VariableValue::undefined(limits))).collect();
@@ -1168,7 +1168,7 @@ fn omitted_raw_object(budget: &risunest_ir::Budget) -> crate::native_script::Ass
 
 #[test]
 fn raw_scope_admits_structured_live_graphs_even_when_json_omits_every_field() {
-    use risunest_native_lua_experimental::{Limits as LuaLimits, VariableValue};
+    use risunest_lua_engine::{Limits as LuaLimits, VariableValue};
     let (_directory, store) = fixture();
     let mut config = limits(); config.scope_bytes = 50_000;
     let pool = AccessPool::new(config).unwrap();
@@ -1189,7 +1189,7 @@ fn raw_scope_admits_structured_live_graphs_even_when_json_omits_every_field() {
 
 #[test]
 fn raw_normalization_admits_undefined_own_keys_before_allocating_projection() {
-    use risunest_native_lua_experimental::{Limits as LuaLimits, VariableValue};
+    use risunest_lua_engine::{Limits as LuaLimits, VariableValue};
     let (_directory, store) = fixture();
     let pool = AccessPool::new(limits()).unwrap();
     let (access, _, invocation) = open(&store, &pool, Exposure::Full);
@@ -1211,7 +1211,7 @@ fn raw_normalization_admits_undefined_own_keys_before_allocating_projection() {
 #[test]
 fn raw_next_write_prepays_retained_shadow_work_and_message_only_finish_still_settles() {
     use crate::native_script::Assigned;
-    use risunest_native_lua_experimental::{Limits as LuaLimits, VariableValue};
+    use risunest_lua_engine::{Limits as LuaLimits, VariableValue};
     let (_directory, mut store) = fixture();
     let pool = AccessPool::new(limits()).unwrap();
     let (access, _, invocation) = open(&store, &pool, Exposure::Full);

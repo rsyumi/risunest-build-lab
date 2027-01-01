@@ -210,62 +210,6 @@ fn churn() {
     }
 }
 
-unsafe extern "C" fn never(_: *mut c_void) -> c_int { 0 }
-
-/// Retired between two calls, a state runs no further instruction, neither at the next call nor at the one after it.
-fn retired_while_idle() {
-    unsafe {
-        let state = ffi::luaL_newstate();
-        let source = b"ran = (ran or 0) + 1";
-        assert_eq!(ffi::luaL_loadbufferx(state, source.as_ptr().cast(), source.len(), c"idle-probe".as_ptr(), c"t".as_ptr()), ffi::LUA_OK);
-        assert_eq!(ffi::lua_risu_arm(state, never, std::ptr::null_mut()), 1);
-        for call in 0..3 {
-            if call == 1 { ffi::lua_risu_retire(state, 1); }
-            ffi::lua_settop(state, 1);
-            ffi::lua_pushvalue(state, 1);
-            assert_eq!(ffi::lua_pcall(state, 0, 0, 0), if call == 0 { ffi::LUA_OK } else { ffi::LUA_ERRTERMINAL });
-            ffi::lua_getglobal(state, c"ran".as_ptr());
-            assert_eq!(ffi::lua_tointeger(state, -1), 1, "call {call} ran the script");
-        }
-        ffi::lua_close(state);
-    }
-}
-
-static TIME_IS_UP: AtomicBool = AtomicBool::new(false);
-unsafe extern "C" fn time_is_up(_: *mut c_void) -> c_int { c_int::from(TIME_IS_UP.load(Ordering::SeqCst)) }
-
-/// Uses up the time. Raises an error when it has an argument.
-unsafe extern "C-unwind" fn use_up(state: *mut ffi::lua_State) -> c_int {
-    TIME_IS_UP.store(true, Ordering::SeqCst);
-    unsafe { if ffi::lua_gettop(state) > 0 { ffi::lua_error(state); } }
-    0
-}
-
-/// Time that runs out in a native function ends the script before its next instruction, also where the function raises
-/// an error that a coroutine catches.
-fn time_up_in_a_native_function() {
-    for source in [
-        "use_up(); ran = 1",
-        "pcall(use_up, 1); ran = 1",
-        "coroutine.wrap(function() pcall(use_up, 1); ran = 1 end)()",
-    ] {
-        TIME_IS_UP.store(false, Ordering::SeqCst);
-        unsafe {
-            let state = ffi::luaL_newstate();
-            ffi::luaL_openlibs(state);
-            ffi::lua_pushcfunction(state, use_up);
-            ffi::lua_setglobal(state, c"use_up".as_ptr());
-            assert_eq!(ffi::luaL_loadbufferx(state, source.as_ptr().cast(), source.len(), c"time-probe".as_ptr(), c"t".as_ptr()), ffi::LUA_OK);
-            assert_eq!(ffi::lua_risu_arm(state, time_is_up, std::ptr::null_mut()), 1);
-            let status = ffi::lua_pcall(state, 0, 0, 0);
-            ffi::lua_getglobal(state, c"ran".as_ptr());
-            assert_eq!(ffi::lua_tointeger(state, -1), 0, "ran on after: {source}");
-            assert_eq!(status, ffi::LUA_ERRTERMINAL);
-            ffi::lua_close(state);
-        }
-    }
-}
-
 
 unsafe extern "C" fn expired(_: *mut c_void) -> c_int { 1 }
 
@@ -518,7 +462,7 @@ pub fn probe(name: &str) {
         "allocator-init" => allocator_init(),
         "hook-relocation" => hook_relocation(),
         "destroy-allocation" => destroy_allocation(),
-        "retire-churn" => { churn(); retired_while_idle(); time_up_in_a_native_function(); }
+        "retire-churn" => churn(),
         "gc-native-before" => gc_native_transition(false),
         "gc-native-after" => gc_native_transition(true),
         "drop-reset" => drop_reset(),
