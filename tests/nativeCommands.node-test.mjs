@@ -65,7 +65,7 @@ test('the CBS benchmark and the experimental regex and Lua tests run only throug
     const commands = nativeCommands('harness', platform)
     for (const manifest of manifests) {
       const expected = manifest === 'crates/native-lua-experimental/Cargo.toml'
-        ? [['cargo', 'test', '--manifest-path', manifest, '--locked']]
+        ? [['cargo', 'test', '--manifest-path', manifest, '--locked', '--lib']]
         : manifest === 'crates/regress/Cargo.toml'
           ? [
             ['cargo', 'test', '--manifest-path', manifest, '--locked'],

@@ -6340,10 +6340,7 @@ async fn the_archive_ends_the_waiting_send(harness: &Harness, ticket: &Ticket, s
         assert!(harness.status(ticket).await.recovering);
     }
     with_store(harness.state(), |store| Ok(store.library_rows().execute_batch("DROP TRIGGER synthetic_refusal").unwrap())).unwrap();
-    let mut archived = archive(harness).await;
-    // Since the refusal the send tries again by itself too, so it can store its reply after the revision was read.
-    if still_refused && matches!(archived, Err(crate::persistent_store::StoreError::RevisionConflict { .. })) { archived = archive(harness).await; }
-    archived.unwrap();
+    archive(harness).await.unwrap();
     let status = harness.status(ticket).await;
     assert_eq!((status.phase, status.pending_commit, status.recovering), (Phase::Interrupted, false, false));
     assert!(commands::active(harness.handle()).await.unwrap().is_empty());

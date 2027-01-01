@@ -1,7 +1,24 @@
-use super::{Budget, Conversion};
+use super::{Budget, Conversion, ValueLimits};
 use mlua::{Lua, Value};
-use risunest_lua_engine::{Scalar, ValueLimits};
 use std::{cell::{Cell, RefCell}, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scalar {
+    Nil,
+    Boolean(bool),
+    Number(f64),
+    String(String),
+    /// An argument that is no scalar: a table, a function, a promise or a coroutine.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScalarReturn {
+    NoValues,
+    One(Scalar),
+    /// Declines the invocation with this label; the VM retires as `Terminal::Cancelled`.
+    Unsupported(String),
+}
 
 // Wasmoon passes integral JS numbers as BigInt to a Wasm i64 parameter.
 // Extract the integer's low 64 bits without a saturating float-to-int cast.

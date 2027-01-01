@@ -210,15 +210,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "risunest-lua-engine"
-version = "0.1.0"
-
-[[package]]
 name = "risunest-native-lua-experimental"
 version = "0.1.0"
 dependencies = [
  "mlua",
- "risunest-lua-engine",
  "serde",
  "serde_json",
 ]

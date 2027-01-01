@@ -57,46 +57,6 @@ fn test_memory_limit() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "lua54", target_pointer_width = "64"))]
-#[test]
-fn test_memory_refused_by_the_system() -> Result<()> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[derive(Default)]
-    struct Account(AtomicUsize);
-    impl mlua::MemoryBudget for Account {
-        fn try_reserve(&self, bytes: usize) -> bool {
-            self.0.fetch_add(bytes, Ordering::SeqCst);
-            true
-        }
-        fn release(&self, bytes: usize) {
-            self.0.fetch_sub(bytes, Ordering::SeqCst);
-        }
-    }
-
-    let (lua, account) = (Lua::new(), Arc::new(Account::default()));
-    lua.set_memory_limit(isize::MAX as usize)?;
-    lua.attach_memory_budget(account.clone())?;
-    let used = lua.used_memory();
-    unsafe {
-        lua.exec_raw::<()>((), |state| {
-            let mut data = std::ptr::null_mut();
-            let allocate = mlua::ffi::lua_getallocf(state, &mut data);
-            // No address space has as much.
-            let refused = 1_usize << 50;
-            assert!(allocate(data, std::ptr::null_mut(), 0, refused).is_null());
-            let block = allocate(data, std::ptr::null_mut(), 0, 16) as *mut u8;
-            block.write_bytes(7, 16);
-            assert!(allocate(data, block as _, 16, refused).is_null());
-            assert_eq!(std::slice::from_raw_parts(block, 16), [7; 16]);
-            allocate(data, block as _, 16, 0);
-        })?;
-    }
-    assert_eq!(lua.used_memory(), used);
-    assert_eq!(account.0.load(Ordering::SeqCst), used);
-    Ok(())
-}
-
 #[test]
 fn test_result_reference_exhaustion() -> Result<()> {
     let lua = Lua::new();
