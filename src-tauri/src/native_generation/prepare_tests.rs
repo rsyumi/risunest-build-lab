@@ -2405,7 +2405,7 @@ fn a_lua_error_ts_raises_inside_the_handler_keeps_the_send() {
 // the host's limits is sent as it is.
 #[test]
 fn an_oversized_edit_request_is_sent_as_it_is() {
-    use risunest_lua_engine::Limits;
+    use risunest_native_lua_experimental::Limits;
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     // Every message is sent without the space around it, whatever its length.
     let text = "Rewrite this paragraph while preserving the narrator's voice. ".repeat(8192).trim_end().to_owned();

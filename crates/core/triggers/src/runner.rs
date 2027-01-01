@@ -2194,7 +2194,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 from = advance(&source, range.start, unicode);
                 continue;
             }
-            parts.push(Value::Text(text(&source[end.min(range.start)..range.start], budget)?));
+            parts.push(Value::Text(text(&source[end..range.start], budget)?));
             for group in &found.groups[1..] {
                 parts.push(match group { Some(group) => Value::Text(text(&source[group.clone()], budget)?), None => Value::Null });
             }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::persistent_store::{JobStore, PersistentStore, device_store::hypa::MAX_DIMENSIONS};
+use crate::persistent_store::{PersistentStore, device_store::hypa::MAX_DIMENSIONS};
 use risunest_ir::{Budget, Charge, Error, OwnedVec, Text};
 use risunest_ir::stage::StageError;
 use risunest_memory::hypa_v1::{CacheError, CacheKey, CacheRow, CacheWrite, EmbeddingTarget, ImmediateCache};
@@ -99,7 +99,7 @@ pub(super) fn write_frame_length(producer: &str, model: &str, endpoint: Option<&
 
 // Field order releases the connection before its admission permit.
 pub(super) struct Segment {
-    pub(super) store: JobStore,
+    pub(super) store: PersistentStore,
     _operation: super::super::RendererOperationGuard,
 }
 impl Segment {

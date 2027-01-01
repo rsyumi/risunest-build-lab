@@ -342,6 +342,23 @@ fn probe(name: &str) {
             complete(&mut runtime, "return 42", json!(42));
             runtime.dispose();
         }
+        "integer-text" => {
+            // `string.format` goes through the C library.
+            complete(&mut runtime, r#"
+                local function check(n)
+                    local text = string.format('%d', n)
+                    if tostring(n) ~= text or n .. '' ~= text or table.concat({n}) ~= text or math.tointeger(text) ~= n then error(text) end
+                end
+                local power = 1
+                for digits = 1, 19 do
+                    for near = -1, 1 do check(power + near); check(-power + near) end
+                    if digits < 19 then power = power * 10 end
+                end
+                for shift = 0, 63 do check(1 << shift); check(-(1 << shift)); check((1 << shift) - 1) end
+                return {tostring(math.mininteger), tostring(math.maxinteger), tostring(0), tostring(-7)}
+            "#, json!(["-9223372036854775808", "9223372036854775807", "0", "-7"]));
+            runtime.dispose();
+        }
         "finite-finalizer" => {
             complete(&mut runtime, r#"
                 local object=setmetatable({}, {__gc=function() collected=true end})
