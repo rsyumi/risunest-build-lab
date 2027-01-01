@@ -36003,8 +36003,8 @@
     {
       "path": "tests/native/app-run/device/host/src/main.rs",
       "mode": "100644",
-      "bytes": 14262,
-      "sha256": "95b6b8c753741dae1055834bf82cced31deeae0a734e7544be8a7d36eb89a183"
+      "bytes": 14334,
+      "sha256": "c557a94e248eb9333605b3dd69b155fe2b9f8175abcb06e1cd85181bcb6460f9"
     },
     {
       "path": "tests/native/app-run/device/measure.mjs",

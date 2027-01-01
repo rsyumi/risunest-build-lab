@@ -1,5 +1,5 @@
 //! A small JavaScript host for the app checks on a phone. It gives a bundle what `../node` builds the modules of Node.js from: files, processes, TCP, a clock and some bytes work.
-//! `app-run-host <bundle.js> [arguments]` runs a bundle, `app-run-host --steps <file>` runs a shell script in its own folder.
+//! `app-run-host <bundle.js> [arguments]` runs a bundle, `app-run-host --steps <file>` runs a shell script in its own folder, which finds this program as `$HOST`.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -224,7 +224,7 @@ fn install<'js>(ctx: &Ctx<'js>) -> Result<()> {
 fn serve(runtime: &Runtime, context: &Context, events: &Receiver<Event>) {
     loop {
         while runtime.is_job_pending() {
-            if let Err(error) = runtime.execute_pending_job() { eprintln!("a job failed: {error:?}") }
+            context.with(|ctx| if ctx.drain_jobs().is_err() { eprintln!("a job failed") });
         }
         // The page of the bundle answers how long there is nothing to do, and 0 while more is due.
         let wait = context.with(|ctx| call(&ctx, "__tick", ()).and_then(|value| value.as_number()).unwrap_or(1.0));
@@ -262,7 +262,7 @@ fn main() {
     BEGAN.get_or_init(Instant::now);
     if arguments.get(1).is_some_and(|word| word == "--steps") {
         let file = std::path::Path::new(&arguments[2]);
-        let status = Command::new("/system/bin/sh").arg(file).current_dir(file.parent().unwrap()).status().expect("the shell");
+        let status = Command::new("/system/bin/sh").arg(file).current_dir(file.parent().unwrap()).env("HOST", std::env::current_exe().unwrap()).status().expect("the shell");
         std::process::exit(status.code().unwrap_or(1));
     }
     let source = fs::read_to_string(&arguments[1]).expect("the bundle");
