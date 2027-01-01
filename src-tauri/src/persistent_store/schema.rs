@@ -309,12 +309,7 @@ pub(super) fn require_empty(connection: &Connection) -> StoreResult<()> {
 }
 
 pub(super) fn initialize(connection: &mut Connection) -> StoreResult<()> {
-    configure(connection)?;
-    create_or_validate(connection)
-}
-
-pub(super) fn configure(connection: &Connection) -> StoreResult<()> {
-    Ok(connection.execute_batch(
+    connection.execute_batch(
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
@@ -324,10 +319,8 @@ pub(super) fn configure(connection: &Connection) -> StoreResult<()> {
         PRAGMA journal_size_limit = 67108864;
         PRAGMA foreign_keys = OFF;
         ",
-    )?)
-}
+    )?;
 
-pub(super) fn create_or_validate(connection: &mut Connection) -> StoreResult<()> {
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         0 => create_v2_schema(connection),
