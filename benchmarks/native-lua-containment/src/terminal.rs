@@ -210,6 +210,27 @@ fn churn() {
     }
 }
 
+unsafe extern "C" fn never(_: *mut c_void) -> c_int { 0 }
+
+/// Retired between two calls, a state runs no further instruction, neither at the next call nor at the one after it.
+fn retired_while_idle() {
+    unsafe {
+        let state = ffi::luaL_newstate();
+        let source = b"ran = (ran or 0) + 1";
+        assert_eq!(ffi::luaL_loadbufferx(state, source.as_ptr().cast(), source.len(), c"idle-probe".as_ptr(), c"t".as_ptr()), ffi::LUA_OK);
+        assert_eq!(ffi::lua_risu_arm(state, never, std::ptr::null_mut()), 1);
+        for call in 0..3 {
+            if call == 1 { ffi::lua_risu_retire(state, 1); }
+            ffi::lua_settop(state, 1);
+            ffi::lua_pushvalue(state, 1);
+            assert_eq!(ffi::lua_pcall(state, 0, 0, 0), if call == 0 { ffi::LUA_OK } else { ffi::LUA_ERRTERMINAL });
+            ffi::lua_getglobal(state, c"ran".as_ptr());
+            assert_eq!(ffi::lua_tointeger(state, -1), 1, "call {call} ran the script");
+        }
+        ffi::lua_close(state);
+    }
+}
+
 
 unsafe extern "C" fn expired(_: *mut c_void) -> c_int { 1 }
 
@@ -462,7 +483,7 @@ pub fn probe(name: &str) {
         "allocator-init" => allocator_init(),
         "hook-relocation" => hook_relocation(),
         "destroy-allocation" => destroy_allocation(),
-        "retire-churn" => churn(),
+        "retire-churn" => { churn(); retired_while_idle(); }
         "gc-native-before" => gc_native_transition(false),
         "gc-native-after" => gc_native_transition(true),
         "drop-reset" => drop_reset(),
