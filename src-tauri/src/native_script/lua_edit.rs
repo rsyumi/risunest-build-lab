@@ -83,14 +83,12 @@ impl ScriptNotice {
         }
     }
 }
-const TOO_MANY_NOTICES: &str = "lua-too-many-notices";
-const TOO_MANY_CALLS: &str = "lua-too-many-calls";
 /// The engine broke, or said what it could not know. Only its script ends.
 const FAULT: &str = "lua-engine-fault";
 /// A test-only host function whose call panics, to exercise panic containment.
 #[cfg(test)]
 pub(super) const TEST_PANIC: &str = "risunestTestPanic";
-/// A test-only host function after which the next wait for the owner panics.
+/// A test-only host function after which the next wait panics, where no Lua call stands between the engine and its caller.
 #[cfg(test)]
 pub(super) const TEST_UNWIND: &str = "risunestTestUnwind";
 /// A test-only host function that returns the access key of the run.
@@ -823,8 +821,7 @@ impl Bridge {
         self.budget.check()?;
         let notice = matches!(name, "alertNormal" | "alertError");
         self.notices += usize::from(notice);
-        if self.notices > MAX_NOTICES { return Ok(self.ends(TOO_MANY_NOTICES)); }
-        if self.pending.len() >= MAX_PROMISES { return Ok(self.ends(TOO_MANY_CALLS)); }
+        if self.pending.len() >= MAX_PROMISES || self.notices > MAX_NOTICES { return Ok(Interaction::Limit); }
         let text = |arg: &GateArgument| host_text(arg, &self.budget);
         let message = || text(&args[1]).map(Value::Text);
         let call = match name {
@@ -864,12 +861,6 @@ impl Bridge {
         Ok(self.awaits(answered, sequence))
     }
 
-    /// Ends the script for the reason `label` names.
-    fn ends(&self, label: &'static str) -> Interaction {
-        self.stopped.set(Some(label));
-        Interaction::Cancelled
-    }
-
     fn awaits(&mut self, answered: mpsc::Receiver<HostAnswer>, sequence: &Cell<u32>) -> Interaction {
         let id = sequence.get().wrapping_add(1);
         sequence.set(id);
@@ -879,7 +870,7 @@ impl Bridge {
 
     fn model(&mut self, call: ModelCall, sequence: &Cell<u32>) -> Result<Interaction, IrError> {
         if self.shutdown.is_cancelled() { return Ok(Interaction::Cancelled); }
-        if self.pending.len() >= MAX_PROMISES { return Ok(self.ends(TOO_MANY_CALLS)); }
+        if self.pending.len() >= MAX_PROMISES { return Ok(Interaction::Limit); }
         let call = self.output_wait(HostCall::Model(Box::new(call)))?;
         let Some(answered) = self.send(call) else { return Ok(Interaction::Cancelled); };
         Ok(self.awaits(answered, sequence))
@@ -1715,8 +1706,6 @@ fn stopped_message(label: &str) -> String {
     if label == "lua-memory" { return "not enough memory".into(); }
     if label.ends_with("-limit") { return "a value of the script is too large".into(); }
     if label == "lua-history-read" { return "a message of the chat cannot be read".into(); }
-    if label == TOO_MANY_NOTICES { return "the script shows too many notices".into(); }
-    if label == TOO_MANY_CALLS { return "the script starts too many calls without waiting for them".into(); }
     if label == FAULT { return "the Lua engine crashed while it ran the script".into(); }
     match label.strip_prefix("lua-host:") {
         Some(name) => unavailable(name),
@@ -1786,8 +1775,7 @@ impl Shared {
         }
         let shared = self.clone();
         functions.push(("logMain", Function::gated(false, move |arguments| match shared.budget() {
-            // Nothing keeps the values of a log, however many a script writes.
-            Some(budget) => budget.uncounted(|| log_gate(arguments, &budget)),
+            Some(budget) => log_gate(arguments, &budget),
             None => Gated::Refused,
         })));
         let listened = self.listened.clone();
@@ -1919,7 +1907,7 @@ impl Shared {
                     Wait::Interaction(due) => {
                         let mut bridge = waiting.bridge.borrow_mut();
                         let Some(current) = bridge.as_mut().filter(|current| !current.pending.is_empty()) else {
-                            // No run is left with the calls of another, so only an engine that broke waits for nothing.
+                            // Only an engine that broke waits for an answer to nothing.
                             return InteractionReply::Cancelled;
                         };
                         current.wait(due)
@@ -2066,13 +2054,9 @@ impl Engine {
 
     fn fault(&mut self, what: &str) -> Run {
         self.spent = true;
-        log_fault(what);
+        crate::native_log::log_global("warn", "lua", format!("{FAULT} {}", crate::native_log::mask(&diagnostic(&what))));
         Run::Stopped(FAULT.into())
     }
-}
-
-fn log_fault(what: &str) {
-    crate::native_log::log_global("warn", "lua", format!("{FAULT} {}", crate::native_log::mask(&diagnostic(&what))));
 }
 
 /// One `runLuaEditTriggerBatch` call.
@@ -2291,10 +2275,7 @@ impl LuaHost {
             // Lua can report a refused stack expansion as a stack error during API registration.
             Err(lua::Error::Memory | lua::Error::Stack) => return Ok(Init::Failed(stopped_message(lua::MEMORY_LABEL))),
             Err(lua::Error::Panic) => return Ok(Init::Panicked),
-            Err(lua::Error::Fault(what)) => {
-                log_fault(&what);
-                return Ok(Init::Failed(stopped_message(FAULT)));
-            }
+            Err(lua::Error::Fault(_)) => return Ok(Init::Failed(stopped_message(FAULT))),
             Err(error) => return Err(error.to_string()),
         };
         let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);

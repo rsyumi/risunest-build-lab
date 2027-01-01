@@ -33,8 +33,6 @@ unsafe extern "C-unwind" fn new_array(state: *mut ffi::lua_State) -> c_int {
 pub(super) struct Profile {
     pub listen: Function,
     pub handle: Function,
-    /// Runs after a source, within its limits.
-    pub end_source: Function,
     pub host_promise: Function,
     pub interaction: Function,
     /// `timer(due)`: a pending promise the prelude settles with `true` once its wait for `due` returned.
@@ -117,11 +115,11 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     let used_memory = lua.create_function(|lua, ()| Ok(lua.used_memory() as f64))?;
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
-    let (listen, handle, end_source, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
-        .call::<(Function, Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, host_error, loaders, wait_until,
+    let (listen, handle, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
+        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, host_error, loaders, wait_until,
             engine_ms, read_date, clock, traceback, used_memory, packed))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
-    Ok(Profile { listen, handle, end_source, host_promise, timer, interaction, null })
+    Ok(Profile { listen, handle, host_promise, timer, interaction, null })
 }
 
 // Wasmoon reads an array of choices or search texts. Ignore table metamethods and reject sparse or keyed lists.
