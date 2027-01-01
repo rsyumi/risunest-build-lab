@@ -11,11 +11,14 @@ use risunest_ir::chat::{MessageRole, PromptMessage};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, ScriptMode,
     TriggerMode};
 use risunest_ir::{json, num, Budget, Text, Value};
-use risunest_native_lua_experimental::{js_string_bytes, Cancellation, Limits};
+use risunest_lua_engine::{js_string_bytes, Cancellation, Limits};
 use risunest_records::edits::edit_messages;
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, rc::Rc, sync::{atomic::AtomicBool, Arc}, time::Duration};
+
+#[path = "lua_broken_engine_tests.rs"]
+mod broken_engine;
 
 macro_rules! oracle_set {
     ($set:literal) => {
@@ -1367,15 +1370,15 @@ fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_rel
     let data = "한\"\\\n🙂".repeat(120);
     let records = snapshot(&json!([{"role":"user","data":data,"chatId":"m"}]),&json!({}));
     let source:Rc<dyn Conversation> = Rc::new(Overlay::new(records,&LuaView::default(),true,&budget).unwrap());
-    let binding = Rc::new(RefCell::new(Some(Binding {source:source.clone(),key:"key".into(),permissions:Permissions::Safe,budget:budget.clone()})));
+    let binding = Rc::new(RefCell::new(Some(Binding {source:source.clone(),key:Some("key".into()),permissions:Permissions::Safe,budget:budget.clone()})));
     for (name,field,expected) in [("getChatData","data",data),("getChatRole","role","user".into())] {
         let before = budget.owned_bytes();
         let value = source.message_value(0.0,field,&budget).unwrap().unwrap();
         let ir_bytes = budget.owned_bytes()-before;
         drop(value);
-        let output = scalar_host(&binding,name,vec![risunest_native_lua_experimental::Scalar::String("key".into()),
-            risunest_native_lua_experimental::Scalar::Number(0.0)],1<<20,true).unwrap();
-        assert_eq!(output.as_ref(),&risunest_native_lua_experimental::ScalarReturn::One(risunest_native_lua_experimental::Scalar::String(expected.clone())));
+        let output = scalar_host(&binding,name,vec![risunest_lua_engine::Scalar::String("key".into()),
+            risunest_lua_engine::Scalar::Number(0.0)],1<<20,true).unwrap();
+        assert_eq!(output.value,risunest_lua_engine::ScalarReturn::One(risunest_lua_engine::Scalar::String(expected.clone())));
         assert!(budget.owned_bytes()>=before+ir_bytes+expected.len());
         drop(output);
         assert_eq!(budget.owned_bytes(),before);
@@ -2221,7 +2224,7 @@ fn retained_prototype_graphs_share_the_request_budget_and_preserve_the_exact_pre
     for(index,entry)in acknowledged.as_array().unwrap().iter().enumerate(){
         assert_eq!(entry,&json!([format!("p{}",index+1),["object",[]]]));
     }
-    assert_eq!(source.variable(&format!("p{}",count+1)).unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
+    assert_eq!(source.variable(&format!("p{}",count+1)).unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
     assert_eq!(effects.len(),count);
     for(index,effect)in effects.iter().enumerate(){
@@ -2257,9 +2260,9 @@ fn acyclic_alias_expansion_cannot_publish_an_unrecordable_variable() {
     assert_eq!(outcome.status,CallStatus::Stopped("lua-host-limit".into()));
     let observed=super::lua_edit_tests::budget();
     assert_eq!(acknowledged_variables(&outcome.saved,&observed),json!([["before",["string","kept"]]]));
-    assert_eq!(source.variable("before").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("kept".into())));
-    assert_eq!(source.variable("dag").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
-    assert_eq!(source.variable("after").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
+    assert_eq!(source.variable("before").unwrap(),Some(risunest_lua_engine::Scalar::String("kept".into())));
+    assert_eq!(source.variable("dag").unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
+    assert_eq!(source.variable("after").unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
     assert_eq!(effects.len(),1);
     assert_eq!(variable(&effects[0]).map(|(key,value)|(key,text_of(value))),Some(("before",Some("kept"))));
@@ -2400,7 +2403,7 @@ fn a_huge_generic_join_key_hits_the_work_bound_before_publication() {
     assert_eq!(outcome.status,CallStatus::Stopped("lua-host-limit".into()));
     let observed=super::lua_edit_tests::budget();
     assert_eq!(acknowledged_variables(&outcome.saved,&observed),json!([["before",["string","kept"]]]));
-    assert_eq!(source.variable("after").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
+    assert_eq!(source.variable("after").unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
     assert_eq!(effects.len(),1);
     assert_eq!(variable(&effects[0]).map(|(key,value)|(key,text_of(value))),Some(("before",Some("kept"))));
@@ -2496,7 +2499,7 @@ fn history_output_and_sort_quota_failures_keep_prefix_and_allow_a_fresh_job() {
             source:&source, cancellation:&Cancellation::default(), budget:&budget }).unwrap();
         assert_eq!(outcome.status, CallStatus::Stopped("lua-host-limit".into()));
         assert_eq!(acknowledged_variables(&outcome.saved,&super::lua_edit_tests::budget()),json!([["before",["string","kept"]]]));
-        assert_eq!(source.variable("before").unwrap(), Some(risunest_native_lua_experimental::Scalar::String("kept".into())));
+        assert_eq!(source.variable("before").unwrap(), Some(risunest_lua_engine::Scalar::String("kept".into())));
         drop(outcome);
         drop(source);
         assert_eq!(budget.owned_bytes(), Budget::context_bytes());
