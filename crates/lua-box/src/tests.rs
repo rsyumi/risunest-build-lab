@@ -279,6 +279,36 @@ fn recursion_ends_at_the_limit_of_lua_or_of_the_stack() {
     assert_eq!(outcome, Err(Error::Stack));
 }
 
+/// A guest may go as deep as it can and then call the app, which needs stack for itself there.
+#[test]
+fn a_function_of_the_app_has_its_stack_wherever_it_is_called() {
+    // Each engine nests calls, and lets a function of the app open the next one, until a stack is full.
+    fn nest(least: &Rc<Cell<usize>>, full: &Rc<Cell<bool>>) -> Result<Outcome, Error> {
+        let here = 0_u8;
+        least.set(least.get().min(std::ptr::from_ref(&here).addr()));
+        let (own, seen) = (least.clone(), full.clone());
+        let deeper = Function::scalars(move |_| {
+            let end = nest(&own, &seen);
+            assert!(matches!(end, Ok(Outcome::Loaded) | Err(Error::Stack)), "{end:?}");
+            seen.set(seen.get() || end.is_err());
+            Ok(ScalarReturn::NoValues.into())
+        });
+        run(&mut Opened::new(setup(vec![("deeper", deeper)]))?,
+            "local function nest(level) if level == 0 then deeper() else ('x'):gsub('x', function() nest(level - 1) end) end end nest(60)")
+    }
+    for (stack, kept) in [(8 * MIB, 2 * MIB), (2 * MIB, MIB / 2)] {
+        std::thread::Builder::new().stack_size(stack).spawn(move || {
+            let top = 0_u8;
+            let (least, full) = (Rc::new(Cell::new(usize::MAX)), Rc::new(Cell::new(false)));
+            assert_eq!(nest(&least, &full), Ok(Outcome::Loaded));
+            assert!(full.get());
+            let left = stack - (std::ptr::from_ref(&top).addr() - least.get());
+            println!("{} KiB left of {} KiB", left >> 10, stack >> 10);
+            assert!(left > kept - (64 << 10), "{left} bytes of {stack}");
+        }).unwrap().join().unwrap();
+    }
+}
+
 #[test]
 fn the_time_and_the_app_end_a_script() {
     for source in ["while true do end", "while true do pcall(error) end", "local function f() return f() end f()", "('a'):rep(3e4):find(('.-'):rep(20) .. 'b')",

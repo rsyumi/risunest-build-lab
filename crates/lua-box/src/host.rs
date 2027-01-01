@@ -51,7 +51,7 @@ pub(super) struct Host {
     /// The latest time a timer that the app started is due.
     timers: Cell<Option<Instant>>,
     /// An answer that did not fit, until the guest has space for it.
-    waiting: RefCell<Option<(u32, Box<dyn Answer>)>>,
+    waiting: RefCell<Option<Waiting>>,
     /// How many promises of the app are not settled.
     open: Cell<usize>,
     /// The clock stands still, as for a guest that never looks at it.
@@ -61,7 +61,9 @@ pub(super) struct Host {
 
 /// An answer that can be written more than once. It gives its whole length, also when the space is too small.
 trait Answer { fn put(&self, space: &mut [u8]) -> usize; }
-struct Value<T> { value: T, put: Put<T>, _lease: Option<Lease> }
+struct Value<T> { value: T, put: Put<T> }
+/// What the app holds for `lease` stays admitted until the guest has the answer.
+struct Waiting { length: u32, answer: Box<dyn Answer>, lease: Option<Lease> }
 type Put<T> = for<'t, 's> fn(&mut Writer<'t, 's>, &'t T);
 impl<T> Answer for Value<T> {
     fn put(&self, space: &mut [u8]) -> usize {
@@ -143,17 +145,17 @@ impl Host {
     }
 
     fn reply<T: 'static>(&self, (start, room): (u32, u32), value: T, put: Put<T>, lease: Option<Lease>) -> Option<u32> {
-        let answer = Value { value, put, _lease: lease };
+        let answer = Value { value, put };
         let written = self.guest.get()?.write(self, start, room, |space| answer.put(space));
         let Some(length) = written.and_then(|length| u32::try_from(length).ok()) else { return self.malformed() };
-        *self.waiting.borrow_mut() = if length > room { Some((length, Box::new(answer))) } else { None };
+        *self.waiting.borrow_mut() = if length > room { Some(Waiting { length, answer: Box::new(answer), lease }) } else { None };
         Some(length)
     }
 
     /// Writes the answer that did not fit into the space the guest has made for it.
     pub(super) fn take(&self, start: u32, count: u32) -> bool {
-        let taken = self.waiting.take().filter(|(length, _)| *length == count)
-            .and_then(|(_, answer)| self.guest.get()?.write(self, start, count, |space| answer.put(space)));
+        let taken = self.waiting.take().filter(|waiting| waiting.length == count)
+            .and_then(|waiting| self.guest.get()?.write(self, start, count, |space| waiting.answer.put(space)));
         taken.or_else(|| self.malformed()).is_some()
     }
 
@@ -196,7 +198,13 @@ impl Host {
             }
             Function::Values(call) => {
                 let arguments = read!(|input| wire::values(input, self.limits), label => Ok(VariableReturn::Unsupported(label)), wire::put_variable_return);
-                self.reply(out, call(arguments), wire::put_variable_return, None)
+                let length = self.reply(out, call(arguments), wire::put_variable_return, None)?;
+                if length <= out.1 { return Some(length); }
+                // The engine copies the value once more before the script has it.
+                match (self.services.reserve)(length as usize) {
+                    Ok(lease) => { if let Some(waiting) = &mut *self.waiting.borrow_mut() { waiting.lease = Some(lease); } Some(length) }
+                    Err(label) => self.reply(out, Ok(VariableReturn::Unsupported(label)), wire::put_variable_return, None),
+                }
             }
             Function::History { call, .. } => {
                 let (direct, prepared) = read!(|input| Ok((input.flag()?, wire::prepared(input)?)), label => Ok(HistoryReturn::Unsupported(label)), wire::put_history_return);
