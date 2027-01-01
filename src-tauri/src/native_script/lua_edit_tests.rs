@@ -1251,7 +1251,7 @@ fn a_call_without_an_owner_raises_only_with_its_key() {
 }
 
 // Card code starts with every host name registered and no `hostAwait`. A function that cannot be dumped raises an ordinary
-// error: any function, or only one of the host where scripts may be packed.
+// error: any function, or only one that is not written in Lua where scripts may be packed.
 #[test]
 fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     let budget = budget();
@@ -1267,11 +1267,11 @@ fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     let reply = call("return table.concat({ surface, tostring(pcall(collectgarbage)), tostring(pcall(collectgarbage, 'collect')) }, '|')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("|true|true|true")), "{reply:?}");
     let dumped = if lua_engines::packed(lua_engines::engine()) { "true|\u{1b}Lua" } else { "false|unab" };
-    for (function, expected) in [("onStart", dumped), ("print", "false|unab")] {
+    for (function, expected) in [("onStart", dumped), ("rawequal", "false|unab")] {
         let reply = call(&format!("local ok, message = pcall(string.dump, {function}) return tostring(ok) .. '|' .. message:sub(1, 4)"));
         assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some(expected)), "{function}: {reply:?}");
     }
-    let reply = call("setChatVar(id, 'before', 'kept') string.dump(print) setChatVar(id, 'after', 'skipped')");
+    let reply = call("setChatVar(id, 'before', 'kept') string.dump(rawequal) setChatVar(id, 'after', 'skipped')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value: Value::Undefined, effects, stop_sending: false }))
         if matches!(effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept")))),
         "{reply:?}");
@@ -1318,7 +1318,7 @@ fn a_packed_script_runs_in_a_later_call_unless_the_engine_shares_the_memory_of_t
     let first = run(&mut host, LuaView::default());
     assert_eq!((text_of(&first.value), first.effects.len()), (Some("packed"), 2));
     let second = run(&mut host, LuaView { effects: first.effects, locals: vec![] });
-    assert_eq!(text_of(&second.value), Some("2|42|8|1b4c756154|nil|package: bad binary format (truncated chunk)|nil|attempt to load a binary chunk (mode is 't')"));
+    assert_eq!(text_of(&second.value), Some("2|42|8|1b4c756154|nil|binary string: bad binary format (truncated chunk)|nil|attempt to load a binary chunk (mode is 't')"));
     let listener = "listenEdit('editOutput', load(string.dump(function(id, value) return value .. 'packed' end)))";
     let request = trigger_request(listener, "editOutput", false, LuaDeadline::Listener, LuaView::default(), &budget);
     let reply = run_trigger(&mut host, &one_row(), request, &budget);
@@ -1329,7 +1329,7 @@ fn a_packed_script_runs_in_a_later_call_unless_the_engine_shares_the_memory_of_t
 #[test]
 fn a_damaged_package_ends_its_script_alone_and_the_next_call_gets_a_new_engine() {
     if !lua_engines::packed(lua_engines::engine()) { return; }
-    const HEALTHY: &str = "calls = 0 function onStart(id) calls = calls + 1 return tostring(calls) end";
+    let another = "calls = 0 function onStart(id) calls = calls + 1 return tostring(calls) end";
     let code = |damage: &str| format!("calls = 0
         function onStart(id)
             calls = calls + 1
@@ -1341,21 +1341,25 @@ fn a_damaged_package_ends_its_script_alone_and_the_next_call_gets_a_new_engine()
         end");
     let mut host = timed(Duration::from_millis(500));
     assert_eq!(started(&mut host, &code("local _, message = load(packed:sub(1, -9), 'package') return message")), "package: bad binary format (truncated chunk)");
-    let mut ends = std::collections::BTreeMap::new();
-    for place in 1..=300 {
+    let (mut whole, mut broken) = (0, 0);
+    for place in 1.. {
         let budget = budget();
         let code = code(&format!("if {place} > #packed then return 'over' end
             return tostring(load(packed:sub(1, {place} - 1) .. string.char(packed:byte({place}) ~ 255) .. packed:sub({place} + 1))(3))"));
-        let reply = run_trigger(&mut host, &one_row(), trigger_request(&code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget);
-        let Ok(HostReply::Lua(LuaReply { value, effects, .. })) = &reply else { panic!("byte {place}: {reply:?}") };
-        assert!(matches!(effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept"))), "byte {place}: {reply:?}");
-        if text_of(value) == Some("over") { break; }
-        // An engine that broke is gone, and with it what the script had kept.
-        let calls = started(&mut host, &code);
-        *ends.entry((matches!(value, Value::Undefined), calls == "2")).or_insert(0) += 1;
+        let mut run = || match run_trigger(&mut host, &one_row(), trigger_request(&code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget) {
+            Ok(HostReply::Lua(reply)) => reply,
+            reply => panic!("byte {place}: {reply:?}"),
+        };
+        let first = run();
+        assert!(matches!(first.effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept"))), "byte {place}: {first:?}");
+        if text_of(&first.value) == Some("over") { break; }
+        // An engine that broke is gone, and with it what the script had counted.
+        let second = run();
+        if second.effects.is_empty() { assert_eq!(text_of(&second.value), Some("2"), "byte {place}"); whole += 1; }
+        else { assert!(matches!(first.value, Value::Undefined), "byte {place}: {first:?}"); broken += 1; }
+        assert_eq!(started(&mut host, another), place.to_string());
     }
-    eprintln!("ends {ends:?}");
-    assert_eq!(started(&mut host, HEALTHY), "1");
+    assert!(whole > 0 && broken > 0, "{whole} whole, {broken} broken");
 }
 
 // A panic in host code fails the request whether card code catches it or not, and the next request gets a new engine.
