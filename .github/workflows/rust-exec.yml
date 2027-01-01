@@ -21,7 +21,7 @@ on:
         required: true
       runner:
         type: choice
-        options: [windows-2022, ubuntu-24.04]
+        options: [windows-2022, ubuntu-24.04, windows-11-arm, ubuntu-22.04, ubuntu-22.04-arm]
         default: windows-2022
       setup:
         description: Comma-separated list of node, rust, rust-core, rust-check, linux-webkit, references, android, android-emulator
@@ -91,7 +91,7 @@ jobs:
         if: steps.plan.outputs.cache != ''
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
       - uses: Swatinem/rust-cache@v2
-        if: steps.plan.outputs.cache != ''
+        if: steps.plan.outputs.cache != '' && (inputs.runner == 'windows-2022' || inputs.runner == 'ubuntu-24.04')
         with: { prefix-key: rust-gate-v1, shared-key: '${{ steps.plan.outputs.cache }}', workspaces: source/src-tauri -> target, cache-bin: false, save-if: false }
       - name: Use runner temporary storage for tests
         if: steps.plan.outputs.cache != '' && runner.os == 'Windows'
