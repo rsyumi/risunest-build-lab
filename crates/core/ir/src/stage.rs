@@ -537,7 +537,8 @@ pub trait Pattern {
         self.exec_units(&input.units().collect::<Vec<_>>(), last_index, budget)
     }
     /// [`Self::exec`] over the UTF-16 units of the text, for a caller that steps through one text. The searches from
-    /// index 0 on count as one operation.
+    /// index 0 on count as one operation in that text. It is known by its address and length only, so a caller must not
+    /// change it in place, and must begin at index 0 when it turns to another one.
     fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
     /// Named groups as `(name, group index)` in pattern order.
     fn group_names(&self) -> &[(Text, usize)];

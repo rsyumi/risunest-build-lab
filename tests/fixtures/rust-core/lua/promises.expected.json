@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lua-promises.oracle.test.ts",
-  "fixtureSha256": "3edc2276e9f260beafbd3cfd877d05db520cf7b2b2b2196e4fba005056010dab",
+  "fixtureSha256": "3fc9458aa91a340ab4ecbce607e86b0b7a33a78bb39f0a7422461c71f664c903",
   "tsSourceSha256": {
-    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
+    "src/ts/process/luaCodeWrapper.ts": "baeefbfc6ada088cfe8309c6c8dfcd642ce923f62cd2e47b2f5489d74c73f3bc",
     "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
     "src/ts/process/luaAsyncifyRuntime.ts": "3c3c18f851c8604868ada786255334fc07cea85963228f0936c2b158d3ed70bf",
     "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29"
@@ -1804,6 +1804,18 @@
             "early",
             "loaded",
             "ran"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "nested-protected-calls",
+      "result": {
+        "both": {
+          "seen": [
+            "ended",
+            "ended"
           ],
           "value": null
         }
