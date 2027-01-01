@@ -24,7 +24,6 @@
 #include "lgc.h"
 #include "lobject.h"
 #include "lopcodes.h"
-#include "lrisu.h"
 #include "lstate.h"
 #include "lstring.h"
 #include "ltable.h"
@@ -1145,7 +1144,7 @@ void luaV_finishOp (lua_State *L) {
 
 /* fetch an instruction and prepare its execution */
 #define vmfetch()	{ \
-  luaR_checkpoint(L); \
+  lua_risu_checkpoint(L); \
   if (l_unlikely(trap)) {  /* stack reallocation or hooks? */ \
     trap = luaG_traceexec(L, pc);  /* handle hooks */ \
     updatebase(ci);  /* correct stack */ \
