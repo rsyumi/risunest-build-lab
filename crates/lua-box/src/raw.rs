@@ -21,6 +21,8 @@ mod ffi {
         pub fn lua_box_probe_table(own: *mut LuaBox);
         #[cfg(test)]
         pub fn lua_box_probe_stack() -> usize;
+        #[cfg(test)]
+        pub fn lua_box_probe_clock(own: *mut LuaBox, out: u32) -> u32;
     }
 }
 
@@ -73,6 +75,10 @@ impl Guest {
 
     #[cfg(test)]
     pub(super) fn empty_table(&self) { unsafe { ffi::lua_box_probe_table(self.raw.as_ptr()) } }
+
+    /// Whether the time can be written to an address of the guest.
+    #[cfg(test)]
+    pub(super) fn time_at(&self, out: u32) -> bool { unsafe { ffi::lua_box_probe_clock(self.raw.as_ptr(), out) == 0 } }
 }
 
 impl Drop for Guest {

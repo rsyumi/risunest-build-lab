@@ -6675,8 +6675,8 @@
     {
       "path": "crates/lua-box/c/probe.c",
       "mode": "100644",
-      "bytes": 519,
-      "sha256": "634947b57a218c1902305b699922ef4e108ac826b852519b08ec4e513ad2244c"
+      "bytes": 955,
+      "sha256": "9e0627edaf26b601255dc2770a0a3c5d60995736cc3409b9717051329c3c40bf"
     },
     {
       "path": "crates/lua-box/c/shim.c",
@@ -6747,14 +6747,14 @@
     {
       "path": "crates/lua-box/src/raw.rs",
       "mode": "100644",
-      "bytes": 7807,
-      "sha256": "a556ab9a36cdce0372ca8774db1cd66d781b6c3dfd5c3b312bbfc85b5991888c"
+      "bytes": 8105,
+      "sha256": "db791e324a9c39b98b24a2a6c1560ee6a2d710bba116cb1b745b6af28cb09bc0"
     },
     {
       "path": "crates/lua-box/src/tests.rs",
       "mode": "100644",
-      "bytes": 34471,
-      "sha256": "b13dc5c341b85fa5a957009b76ede11b75fb543b875edb52b545389b9e516ec6"
+      "bytes": 34852,
+      "sha256": "4ae74677c3517aecc4e05ee57e79cdd8ffc4876ca4bef100648535faca42f792"
     },
     {
       "path": "crates/lua-box/src/watch.rs",

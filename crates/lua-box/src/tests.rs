@@ -101,6 +101,8 @@ fn nobody_reads_or_writes_outside_the_memory_of_an_engine() {
     for (start, count) in [(bytes, 1), (bytes - 1, 2), (1, bytes), (u32::MAX, u32::MAX), (u32::MAX, 1), (0, u32::MAX)] {
         assert!(guest.entered().write(guest.host(), start, count, |_| ()).is_none(), "{count} bytes at {start}");
     }
+    assert!(guest.time_at(bytes - 8));
+    for start in [bytes - 7, bytes, u32::MAX] { assert!(!guest.time_at(start), "the time at {start}"); }
 }
 
 /// Asks the app as a guest does that has lost its mind: with any bytes, any addresses and any function.
@@ -324,8 +326,11 @@ fn the_end_of_the_objects_of_a_script_does_not_change_its_run() {
         let account = Account::new(usize::MAX);
         let mut engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(Vec::new()) }).unwrap();
         assert_eq!(run(&mut engine, LARGE), Ok(Outcome::Loaded));
-        let outcome = run(&mut engine, &format!("local object = setmetatable({{}}, {{__gc = function() {end} end}}) large('9000') assert(object)"));
+        let fresh = account.used();
+        let outcome = run(&mut engine, &format!("local object = setmetatable({{('x'):rep(12 << 20)}}, {{__gc = function() {end} end}}) large('9000') assert(object)"));
         assert_eq!(outcome, Ok(Outcome::Loaded), "{end}");
+        // What such an object holds is free too, which takes a second collection.
+        assert!(account.used() < fresh + 2 * MIB, "{} bytes, and {fresh} before", account.used());
         assert_eq!(run(&mut engine, "assert(kept)"), after, "{end}");
         drop(engine);
         assert_eq!(account.used(), 0);
