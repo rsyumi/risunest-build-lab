@@ -429,9 +429,10 @@ fn a_chat_that_is_read_stops_with_its_script() {
         let (count, begun) = (rows.clone(), Instant::now());
         let most = Duration::from_secs(10);
         let reader = Function::history(HistoryReader::Full, move |_, sink| {
-            sink.emit(HistoryEvent::Array(usize::MAX));
+            sink.emit(HistoryEvent::Array(0));
             if end == Terminal::Cancelled { own.cancel(); }
-            while sink.emit(HistoryEvent::Text("a row of the chat")) && begun.elapsed() < most { count.set(count.get() + 1); }
+            let event = if end == Terminal::Cancelled { HistoryEvent::Text("a row of the chat") } else { HistoryEvent::Checkpoint };
+            while sink.emit(event) && begun.elapsed() < most { count.set(count.get() + 1); }
             Ok(HistoryReturn::Written)
         });
         let mut engine = boxed(vec![("getFullChatMain", reader)]);

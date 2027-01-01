@@ -114,6 +114,7 @@ LUA_API void lua_risu_disarm (lua_State *L);
 LUA_API void lua_risu_retire (lua_State *L, int reason);
 LUA_API int lua_risu_reason (lua_State *L);
 LUA_API void lua_risu_text_only (lua_State *L);
+LUA_API int lua_risu_reclaim (lua_State *L);
 LUA_API void lua_risu_xmove_first (lua_State *from, lua_State *to, int n);
 LUA_API void lua_risu_checkpoint (lua_State *L);
 LUA_API void lua_risu_pollnow (lua_State *L);

@@ -1,6 +1,6 @@
 //! The functions of the app that end, raise, wait or answer later.
 use super::*;
-use risunest_lua_engine::{AsyncText, GateArgument, Gated, HostValue, Interaction, InteractionReply, Terminal, TimerCall, ValueLimits, Wait, LIMIT_LABEL};
+use risunest_lua_engine::{AsyncText, GateArgument, Gated, HostValue, Interaction, InteractionReply, Terminal, TimerCall, ValueLimits, VariableReturn, Wait, LIMIT_LABEL};
 use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 
 pub fn a_protected_decline_ends_the_script_at_once(engine: &dyn Engine) {
@@ -146,4 +146,38 @@ pub fn an_async_text_stops_the_clock(engine: &dyn Engine) {
     end");
     let outcome = script.0.run(Call::Handler { name: &units("run"), arguments: &[] }, Duration::from_secs(1), &Cancellation::default());
     assert_eq!(outcome, Ok(Outcome::Handler(text("답!:no options"))));
+}
+
+pub fn an_error_arrives_through_all_that_stands_between(engine: &dyn Engine) {
+    let functions = vec![("refuse", Function::scalars(|_| Err("the app says no".into()))), ("take", Function::values(|_| Ok(VariableReturn::NoValues)))];
+    assert_eq!(Script::open(engine, functions).run(r#"
+        local object = {}
+        local errors = {
+            [function() refuse() end] = 'the app says no',
+            [function() error('the script says no') end] = 'the script says no',
+            [function() return nil + 1 end] = 'attempt to perform arithmetic',
+            [function() error(object) end] = object,
+        }
+        -- The engine calls the script while it reads the argument, and makes an error of its own of a table.
+        local function reading(f) take({[setmetatable({}, {__tostring = f})] = 1}) end
+        local ways = {
+            function(f) return f() end,
+            function(f) return coroutine.wrap(f)() end,
+            function(f) local ok, why = coroutine.resume(coroutine.create(f)) assert(not ok) error(why, 0) end,
+            function(f) return (('x'):gsub('x', f)) end,
+            function(f) table.sort({3, 2, 1}, f) end,
+            function(f) return setmetatable({}, {__index = f}).x end,
+            function(f) local closed <close> = setmetatable({}, {__close = f}) end,
+            reading,
+            function(f) for _ in f do end end,
+        }
+        function run()
+            for raise, expected in pairs(errors) do for a, outer in ipairs(ways) do for b, inner in ipairs(ways) do
+                local ok, why = pcall(outer, function() return inner(raise) end)
+                local arrived
+                if expected == object then arrived = why == object or outer == reading or inner == reading else arrived = tostring(why):find(expected, 1, true) end
+                if ok or not arrived then error(a .. ' ' .. b .. ' ' .. tostring(why)) end
+            end end end
+            return true
+        end"#), done());
 }
