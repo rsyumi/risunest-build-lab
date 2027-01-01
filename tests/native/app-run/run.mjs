@@ -31,7 +31,7 @@ assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
 const target = values.apk && !values.relay && androidTarget(values)
 const groups = [...chatGroups, ...featureGroups, ...(values['sync-server'] && !target ? syncGroups : [])]
-const available = values.device || values.relay ? [phone, ...groups] : target ? androidGroups(groups) : groups
+const available = values.device ? [phone, ...featureGroups] : values.relay ? [phone, ...groups] : target ? androidGroups(groups) : groups
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
