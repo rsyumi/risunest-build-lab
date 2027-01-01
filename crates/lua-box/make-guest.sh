@@ -3,7 +3,6 @@
 # usage: make-guest.sh. Linux x64 with rustup, git, CMake, a C++ compiler, Python 3 and xz.
 # The tools stay in ~/.cache/risunest-lua-box. Equal sources give equal bytes, on any machine.
 set -euo pipefail
-# The guest does not unwind, and the errors of Lua pass through its Rust functions all the same. That rests on this compiler.
 RUST=1.97.1
 EMSDK_COMMIT=5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd
 EMSCRIPTEN=7.0.5
@@ -61,7 +60,6 @@ clean emcc "$work/target/wasm32-unknown-emscripten/release/liblua_box_guest.a" -
 clean "$wabt/build/wasm2c" "$work/guest.wasm" -n guest --num-outputs=8 -o "$work/c/guest.c"
 # Every jump back passes one of these labels.
 sed -i -E 's/^( *var_L[0-9]+:) *$/\1 BOX_LOOP/' "$work"/c/guest_*.c
-"$node" "$crate/keep-address.mjs" "$work/c"
 echo '#include "generated.h"' >> "$work/c/guest-impl.h"
 for name in wasm-rt.h wasm-rt-impl.h wasm-rt-impl.c wasm-rt-impl-tableops.inc wasm-rt-exceptions.h wasm-rt-exceptions-impl.c; do
   cp "$wabt/wasm2c/$name" "$work/c/"

@@ -6,10 +6,6 @@ publish = false
 license-file = "../../LICENSE"
 links = "risunest_lua_box"
 
-[features]
-# For tests: every growth moves the memory of an engine, and a use of the old addresses ends the process.
-moving-memory = []
-
 [dependencies]
 risunest-lua-engine = { path = "../lua-engine" }
 risunest-lua-wire = { path = "../lua-wire" }

@@ -74,7 +74,11 @@ export default mergeConfig(sharedVitestConfig(), defineConfig({
       },
       {
         extends: true,
-        test: { name: 'harness', include: harnessVitestTests, exclude: separateRunnerPaths },
+        test: {
+          name: 'harness', include: harnessVitestTests, exclude: separateRunnerPaths,
+          // Hooks load the modules of the app, which takes more than ten seconds on a busy machine.
+          hookTimeout: 60_000,
+        },
       },
     ],
   },

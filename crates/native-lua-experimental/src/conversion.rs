@@ -35,19 +35,8 @@ impl<'a> Conversion<'a> {
         Ok(())
     }
 
-    /// Stands before the conversion of `bytes`. Looks at the clock when enough has been converted since the last look, and so
-    /// both before and after a long text.
-    pub fn step(&self, bytes: usize) -> mlua::Result<()> {
-        let spend = || self.budget.borrow_mut().as_mut().is_some_and(|budget| budget.spend(bytes));
-        if !spend() {
-            self.check()?;
-            spend();
-        }
-        Ok(())
-    }
-
     fn node<E: de::Error>(&self) -> Result<(), E> {
-        self.step(0).map_err(E::custom)?;
+        self.check().map_err(E::custom)?;
         let next = self.nodes.get().checked_add(1)
             .filter(|n| *n <= self.limits.nodes).ok_or_else(|| E::custom("JSON value limit exceeded"))?;
         self.nodes.set(next);
@@ -55,7 +44,7 @@ impl<'a> Conversion<'a> {
     }
 
     fn bytes<E: de::Error>(&self, length: usize) -> Result<(), E> {
-        self.step(length).map_err(E::custom)?;
+        self.check().map_err(E::custom)?;
         let next = self.bytes.get().checked_add(length)
             .filter(|n| *n <= self.limits.utf8_bytes).ok_or_else(|| E::custom("JSON UTF-8 byte limit exceeded"))?;
         self.bytes.set(next);
@@ -230,25 +219,11 @@ mod tests {
                 deadline: if cancelled { Instant::now() + Duration::from_secs(1) } else { Instant::now() },
                 cancellation,
                 terminal: None,
-                unwatched: 0,
             })));
             let conversion = Conversion::new(&lua, &budget, ValueLimits::default());
             assert!(conversion.decode(Value::Boolean(true)).is_err());
             assert_eq!(lua.terminal_reason(), Some(if cancelled { TerminalReason::Cancelled } else { TerminalReason::Deadline }));
             assert!(conversion.encode(&Json::Bool(true)).is_err());
-        }
-    }
-
-    #[test]
-    fn a_long_conversion_looks_at_the_clock_by_what_it_has_converted() {
-        for (first, next, passed) in [(0, 0, 63), (64 << 10, 64 << 10, 2), (0, 1 << 20, 0), (1 << 20, 0, 0)] {
-            let lua = Lua::new();
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let budget = Rc::new(RefCell::new(Some(Budget { deadline, cancellation: Cancellation::default(), terminal: None, unwatched: 0 })));
-            let conversion = Conversion::new(&lua, &budget, ValueLimits::default());
-            conversion.step(first).unwrap();
-            budget.borrow_mut().as_mut().unwrap().deadline = Instant::now();
-            assert_eq!((0..1000).position(|_| conversion.step(next).is_err()), Some(passed), "{first} and then {next} bytes");
         }
     }
 }

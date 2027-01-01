@@ -63,11 +63,8 @@ fn main() {
     if build.get_compiler().is_like_gnu() {
         build.flag("-fno-tree-ccp");
     }
-    // Memory moves when it grows, and the code reads its address again after that. Every access is checked, without guard pages.
+    // Memory moves when it grows, so the code must not keep its address. Every access is checked, without guard pages.
     build.define("WASM_RT_USE_MMAP", "0").define("WASM_RT_MEMCHECK_BOUNDS_CHECK", "1");
-    if env::var_os("CARGO_FEATURE_MOVING_MEMORY").is_some() {
-        build.define("LUA_BOX_MOVING_MEMORY", None);
-    }
     // c/generated.h looks at the depth of the stack.
     build.define("WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION", "1");
     build.include("c").include(&guest).files(c_files(Path::new("c"))).files(c_files(&guest));

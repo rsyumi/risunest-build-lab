@@ -15,6 +15,9 @@ export const protocolManifests = [
   'crates/data-location/Cargo.toml',
   'crates/cbs-experimental/Cargo.toml',
   'crates/pka-rapidcbs/Cargo.toml',
+  'crates/lua-engine/Cargo.toml',
+  'crates/lua-wire/Cargo.toml',
+  'crates/lua-box/Cargo.toml',
 ]
 export const hostManifests = [
   'src-tauri/Cargo.toml',
@@ -131,8 +134,7 @@ export function nativeCommands(group, platform = process.platform) {
     // with this feature. Its copy of small-object-store repeats that crate's own tests, so they are skipped.
     return [...harnessManifests.map(manifest => [
       'cargo', 'test', '--manifest-path', manifest,
-      ...(manifest === 'crates/native-lua-experimental/Cargo.toml' ? ['--locked', '--lib']
-        : manifest === 'crates/regress/Cargo.toml' ? ['--locked'] : ['--release', '--locked']),
+      ...(['crates/native-lua-experimental/Cargo.toml', 'crates/regress/Cargo.toml'].includes(manifest) ? ['--locked'] : ['--release', '--locked']),
     ]), [
       'cargo', 'test', '--manifest-path', 'crates/regress/Cargo.toml', '--locked', '--features', 'utf16',
     ], [

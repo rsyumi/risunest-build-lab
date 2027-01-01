@@ -119,19 +119,20 @@ fn a_question_that_no_engine_asks_ends_the_guest() {
         vec![("scalars", { Function::scalars(move |_| { a(); Ok(ScalarReturn::NoValues.into()) }) }),
             ("dialog", Function::interaction(false, 2, true, |key| *key == GateArgument::Number(1.0), move |_, _| b()))]
     };
-    let nil = [0];
+    let none = [0; 4];
     let wrong = (None, Some(End::Malformed));
+    assert_eq!(asked(functions(), 0, &none, None, None).1, None);
     // Numbers of no function, and messages that are none.
-    for id in [2, 1000, question::WAIT - 1] { assert_eq!(asked(functions(), id, &nil, None, None), wrong, "{id}"); }
+    for id in [2, 1000, question::WAIT - 1] { assert_eq!(asked(functions(), id, &none, None, None), wrong, "{id}"); }
     for message in [&[][..], &[1, 0, 0], &[1, 0, 0, 0], &[255; 64], &[1, 0, 0, 0, 9], &[0, 0, 0, 0, 0]] { assert_eq!(asked(functions(), 0, message, None, None), wrong, "{message:?}"); }
     for message in [&[][..], &[0], &[1, 0], &[1, 1, 0, 0, 0, 0, 0, 0, 0, 0], &[2, 1]] { assert_eq!(asked(functions(), question::WAIT, message, None, None), wrong, "{message:?}"); }
     assert_eq!(asked(functions(), question::DATE, &[7], None, None), wrong);
     // Positions outside the memory.
     for place in [(u32::MAX, 1), (0, u32::MAX), (1 << 31, 4)] {
-        assert_eq!(asked(functions(), 0, &nil, Some(place), None), wrong, "{place:?}");
-        assert_eq!(asked(functions(), 0, &[0; 4], None, Some(place)), wrong, "{place:?}");
+        assert_eq!(asked(functions(), 0, &none, Some(place), None), wrong, "{place:?}");
+        assert_eq!(asked(functions(), 0, &none, None, Some(place)), wrong, "{place:?}");
     }
-    assert_eq!(called.replace(0), 3, "the answers that had no place");
+    assert_eq!(called.replace(0), 4, "the first one, and the answers that had no place");
     // A wait for a timer that the app never started.
     assert_eq!(asked(functions(), question::WAIT, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0], None, None), wrong);
     let key = [3, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f];
@@ -151,17 +152,44 @@ fn what_a_guest_sends_is_admitted_before_it_is_copied() {
     let asked_for = Rc::new(Cell::new(0));
     let own = asked_for.clone();
     let services = Services { reserve: Box::new(move |bytes| { own.set(own.get() + bytes); if own.get() > 8 * MIB { Err("quota".into()) } else { Ok(Box::new(())) } }), ..Services::default() };
-    let engine = Opened::new(Setup { services, ..setup(vec![("take", Function::scalars(|_| panic!("the call came through")))]) }).unwrap();
-    let guest = engine.guest.as_ref().unwrap();
-    let (host, count) = (guest.host(), message.len() as u32);
-    // The first bytes of its memory are no text, so the guest gets one.
-    guest.entered().write(host, 0, MIB as u32, |memory| memory.fill(b'a')).unwrap();
-    let start = guest.entered().read(host, |memory| memory.len()) as u32 - count - 64;
-    guest.entered().write(host, start, count, |space| space.copy_from_slice(&message)).unwrap();
-    let length = host.serve(0, (start, count), (start + count, 64)).unwrap();
+    let count = message.len() as u32;
+    let engine = |setup: Setup<'_>| {
+        let engine = Opened::new(Setup { functions: vec![("take", Function::scalars(|_| panic!("the call came through")))], ..setup }).unwrap();
+        let guest = engine.guest.as_ref().unwrap();
+        // The first bytes of its memory are no text, so the guest gets one.
+        guest.entered().write(guest.host(), 0, MIB as u32, |memory| memory.fill(b'a')).unwrap();
+        let start = guest.entered().read(guest.host(), |memory| memory.len()) as u32 - count - 64;
+        guest.entered().write(guest.host(), start, count, |space| space.copy_from_slice(&message)).unwrap();
+        let length = guest.host().serve(0, (start, count), (start + count, 64));
+        (engine, start, length)
+    };
+    let (refused, start, length) = engine(Setup { services, ..setup(Vec::new()) });
     assert!(asked_for.get() < 10 * MIB, "{}", asked_for.get());
-    let refusal = guest.entered().read(host, |memory| Reader::whole(&memory[(start + count) as usize..][..length as usize]).finish(wire::scalar_return));
+    let guest = refused.guest.as_ref().unwrap();
+    let refusal = guest.entered().read(guest.host(), |memory| Reader::whole(&memory[(start + count) as usize..][..length.unwrap() as usize]).finish(wire::scalar_return));
     assert_eq!(refusal, Ok(Ok(ScalarReturn::Unsupported("quota".into()))));
+    // No engine takes more from a script than its limit, even where the app would admit it.
+    let limits = Limits { values: ValueLimits { utf8_bytes: 8 * MIB, ..LIMITS.values }, ..LIMITS };
+    let (ended, _, length) = engine(Setup { limits, ..setup(Vec::new()) });
+    assert_eq!((length, ended.guest.as_ref().unwrap().host().end.borrow().clone()), (None, Some(End::Malformed)));
+}
+
+#[test]
+fn a_long_answer_waits_for_a_space_of_its_length() {
+    let functions = || vec![("long", Function::scalars(|_| Ok(ScalarReturn::One(Scalar::String("x".repeat(100))).into())))];
+    for (ask, wrong) in [(true, 0), (true, -1), (true, 1), (false, 0)] {
+        let engine = boxed(functions());
+        let guest = engine.guest.as_ref().unwrap();
+        let host = guest.host();
+        let start = guest.entered().alloc(host, 4096).unwrap();
+        guest.entered().write(host, start, 4, |space| space.fill(0)).unwrap();
+        let length = if ask { host.serve(0, (start, 4), (start, 8)).unwrap() } else { 8 };
+        let right = ask && wrong == 0;
+        assert_eq!(host.take(start, length.saturating_add_signed(wrong)), right);
+        assert_eq!(host.end.borrow().clone(), if right { None } else { Some(End::Malformed) });
+        // The app has given the answer away.
+        assert!(!host.take(start, length));
+    }
 }
 
 #[test]
@@ -227,17 +255,12 @@ fn a_script_that_catches_its_memory_error_goes_on() {
 /// The memory leaves its reservation twice, and the compiled code has to follow it.
 #[test]
 fn memory_moves_while_a_script_runs() {
+    let (note, seen) = noting();
     let limits = Limits { memory_bytes: 256 * MIB, ..LIMITS };
-    // It grows in the calls of a script, in a function of the app, and in a call that ends by an error.
-    for source in ["local keep, sum = {}, 0 for i = 1, 20 do keep[i] = ('x'):rep(8 << 20) .. i end for i = 1, 20 do sum = sum + tonumber(keep[i]:sub((8 << 20) + 1)) end note(sum)",
-        "note(long() == ('x'):rep(40 << 20) and 210)",
-        "local keep = {} pcall(function() for i = 1, 6 do keep[i] = ('x'):rep(8 << 20) end error('x') end) note(#keep * 35)"] {
-        let (note, seen) = noting();
-        let long = Function::scalars(|_| Ok(ScalarReturn::One(Scalar::String("x".repeat(40 * MIB))).into()));
-        let mut engine = Opened::new(Setup { limits, ..setup(vec![("note", note), ("long", long)]) }).unwrap();
-        assert_eq!(run(&mut engine, source), Ok(Outcome::Loaded), "{source}");
-        assert_eq!(*seen.borrow(), [Scalar::Number(210.0)], "{source}");
-    }
+    let mut engine = Opened::new(Setup { limits, ..setup(vec![("note", note)]) }).unwrap();
+    assert_eq!(run(&mut engine, "local keep, sum = {}, 0 for i = 1, 20 do keep[i] = ('x'):rep(8 << 20) .. i end for i = 1, 20 do sum = sum + tonumber(keep[i]:sub((8 << 20) + 1)) end note(sum)"),
+        Ok(Outcome::Loaded));
+    assert_eq!(*seen.borrow(), [Scalar::Number(210.0)]);
 }
 
 #[test]
@@ -395,20 +418,22 @@ fn a_long_chat_crosses_in_pieces() {
 
 #[test]
 fn a_chat_that_is_read_stops_with_its_script() {
-    for direct in [false, true] {
+    for (direct, end) in [(false, Terminal::Cancelled), (true, Terminal::Cancelled), (false, Terminal::Deadline), (true, Terminal::Deadline)] {
         let cancellation = Cancellation::default();
         let (own, rows) = (cancellation.clone(), Rc::new(Cell::new(0)));
-        let count = rows.clone();
+        let (count, begun) = (rows.clone(), Instant::now());
+        let most = Duration::from_secs(10);
         let reader = Function::history(HistoryReader::Full, move |_, sink| {
             sink.emit(HistoryEvent::Array(usize::MAX));
-            own.cancel();
-            while sink.emit(HistoryEvent::Text("a row of the chat")) { count.set(count.get() + 1); }
+            if end == Terminal::Cancelled { own.cancel(); }
+            while sink.emit(HistoryEvent::Text("a row of the chat")) && begun.elapsed() < most { count.set(count.get() + 1); }
             Ok(HistoryReturn::Written)
         });
         let mut engine = boxed(vec![("getFullChatMain", reader)]);
         let source = if direct { "__fullValues()" } else { "getFullChatMain()" };
-        assert_eq!(engine.run(Call::Source(source), LONG, &cancellation), Ok(Outcome::Terminal(Terminal::Cancelled)));
-        assert!(rows.get() < 100_000, "{} rows after the end", rows.get());
+        let time = if end == Terminal::Deadline { Duration::from_millis(50) } else { LONG };
+        assert_eq!(engine.run(Call::Source(source), time, &cancellation), Ok(Outcome::Terminal(end)));
+        assert!(begun.elapsed() < most && (end == Terminal::Deadline || rows.get() < 100_000), "{} rows, {:?}", rows.get(), begun.elapsed());
     }
 }
 

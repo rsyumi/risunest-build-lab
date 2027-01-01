@@ -59,7 +59,7 @@ impl<'a> Input<'a> {
     pub(super) fn max_text(&self) -> usize { self.limits.utf8_bytes }
 
     fn charge(&self, bytes: usize) -> mlua::Result<()> {
-        self.control.step(bytes)?;
+        self.check()?;
         let next=self.bytes.get().checked_add(bytes).filter(|bytes|*bytes<=self.limits.utf8_bytes)
             .ok_or_else(||limit("values input byte limit exceeded"))?;
         if let Some(reserve)=self.reserve.filter(|_|!self.output_precharged.get()) {
@@ -76,7 +76,7 @@ impl<'a> Input<'a> {
     }
 
     fn node(&self, depth: usize) -> mlua::Result<()> {
-        self.control.step(0)?;
+        self.check()?;
         if depth > self.limits.depth { return Err(limit("values input depth limit exceeded")); }
         self.nodes.set(self.nodes.get().checked_add(1).filter(|nodes| *nodes <= self.limits.nodes)
             .ok_or_else(|| limit("values input node limit exceeded"))?);
@@ -91,7 +91,7 @@ impl<'a> Input<'a> {
     fn text(&self, bytes: &[u8]) -> mlua::Result<Vec<u16>> {
         self.charge_text(bytes.len())?;
         let result = js_string_units(bytes);
-        self.control.step(0)?;
+        self.check()?;
         Ok(result)
     }
 
@@ -125,7 +125,7 @@ impl<'a> Input<'a> {
     }
 
     pub(super) fn encode_scalar(&self, value: &Scalar, budget: &'a Rc<RefCell<Option<Budget>>>) -> mlua::Result<Value> {
-        self.control.step(0)?;
+        self.check()?;
         match value {
             Scalar::Nil if self.null.is_some()=>Ok(Value::UserData(self.null.as_ref().ok_or_else(||error("missing null value"))?.clone())),
             Scalar::String(text) => {

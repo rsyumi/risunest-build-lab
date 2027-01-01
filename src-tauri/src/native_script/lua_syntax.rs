@@ -1,9 +1,9 @@
 //! `risunestCheckLuaSyntax`: compiles trigger Lua the way the host loads it, without running it.
-use super::lua_edit::wrapper;
+use super::{lua_edit::wrapper, lua_engines};
 use crate::native_generation::prepare::PREPARATION_LIMITS;
 use regex::{Captures, Regex};
 use risunest_ir::{json::parse_json, num::number_to_text, Budget, Value};
-use risunest_native_lua_experimental::{compile_message, js_source_bytes, js_string_units};
+use risunest_lua_engine::{js_source_bytes, js_string_units};
 use serde::Serialize;
 use std::sync::{atomic::AtomicBool, Arc, LazyLock};
 
@@ -62,7 +62,7 @@ fn check(source: &[u16], budget: &Budget) -> Result<Verdict, String> {
     let (prefix, suffix) = wrapper()?;
     // The wrapped script is converted as a whole: a lead surrogate that ends the script takes the wrapper's next unit.
     let chunk: Vec<u16> = prefix.encode_utf16().chain(source.iter().copied()).chain(suffix.encode_utf16()).collect();
-    let Some(message) = compile_message(&js_source_bytes(&chunk)).map_err(|error| error.to_string())? else {
+    let Some(message) = lua_engines::engine().check_syntax(&js_source_bytes(&chunk)).map_err(|error| error.to_string())? else {
         return Ok(Verdict { ok: true, ..Verdict::default() });
     };
     let message = String::from_utf16_lossy(&js_string_units(&message));
