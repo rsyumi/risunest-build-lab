@@ -12,7 +12,7 @@ for variant in "$@"; do
   started=$SECONDS
   cargo build --release --locked --manifest-path "$here/host/Cargo.toml" --features "${features[*]:-}" 2>&1 | grep -v "^ *Compiling\|^ *Download" | tail -30
   echo "$label $variant built in $((SECONDS - started)) s"
-  binary=$(ls "$CARGO_TARGET_DIR/release/lua-wall" "$CARGO_TARGET_DIR/release/lua-wall.exe" 2> /dev/null | head -1); ls -l "$binary"
+  binary=$CARGO_TARGET_DIR/release/lua-wall; [ "${OS:-}" != Windows_NT ] || binary=$binary.exe; ls -l "$binary"
   "$binary" "$label/$variant" > "$out/$label-${variant//+/-}.jsonl" 2> "$out/$label-${variant//+/-}.err" && echo "exit 0" || { echo "exit $?"; tail -5 "$out/$label-${variant//+/-}.err"; }
   grep -v '"name":"\(stop\|recurse\|fault\|use\)' "$out/$label-${variant//+/-}.jsonl" | cut -c1-260
   grep -c '"ok":true' "$out/$label-${variant//+/-}.jsonl" || true; grep '"ok":false' "$out/$label-${variant//+/-}.jsonl" | cut -c1-400 || true

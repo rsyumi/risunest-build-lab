@@ -829,6 +829,12 @@
       "sha256": "be1eb23125c4917267b14bb10fd54d39616f9fe7884dc8250e09413ff4a9568b"
     },
     {
+      "path": "benchmarks/lua-wall/android-emulator.sh",
+      "mode": "100755",
+      "bytes": 1301,
+      "sha256": "114347b0c8e36f553d0ddf4b9e88707d8867b71ad9f6c305a1c16be0663b328c"
+    },
+    {
       "path": "benchmarks/lua-wall/build-guest.sh",
       "mode": "100755",
       "bytes": 2589,
@@ -939,8 +945,8 @@
     {
       "path": "benchmarks/lua-wall/run.sh",
       "mode": "100755",
-      "bytes": 1579,
-      "sha256": "87e161e2eb50165d9105982f6e0c68f3a05ed1fc886df7319cbb6575852a03a4"
+      "bytes": 1558,
+      "sha256": "3d727c70c2f2bc38923586ec6b4ea9088c5f1ab731ca106224a7cdd62dcea0e8"
     },
     {
       "path": "benchmarks/lua-wall/wire/Cargo.toml",
