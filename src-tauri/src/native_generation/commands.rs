@@ -774,16 +774,14 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let (target, live, lua_notices, publishing, process_emotions, emotions, frozen, tool_alerts, redraw, speech) = known(store, &scope, ticket, remember, &evidence)?;
     let pending = publishing && evidence.status.phase.terminal();
     let current = (published.is_some() || frozen.is_some()) && store.library_identity()? == target.library_identity;
-    // The owner can give the send up after its stream was read above. Then the page has no stream to follow.
-    let recovering = store.generation_left_open(ticket)?
-        || evidence.status.pending_commit && !owner::is_live(&scope, ticket) && store.generation_given_up(ticket)?;
-    let streaming = current && published.is_some() && !evidence.status.phase.terminal() && !recovering;
+    let streaming = current && published.is_some() && !evidence.status.phase.terminal();
     let stream_emotions = if current { frozen.or_else(|| published.as_ref()?.emotions()) } else { None };
     let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
         stream_emotions, tool_alerts, redraw, speech);
     status.generation_info = published.filter(|_| streaming && status.continued_message_id.is_none())
         .map(|live| live.generation_info(&status.message_id));
-    status.recovering = recovering;
+    status.recovering = store.generation_left_open(ticket)?
+        || status.pending_commit && !owner::is_live(&scope, ticket) && store.generation_given_up(ticket)?;
     status.reply_kept = status.recovering && store.generation_keeps_reply(ticket)?;
     if status.phase.terminal() && !pending && !status.pending_commit {
         status.reroll_pending = store.generation_reroll_pending(ticket)?;

@@ -65,7 +65,6 @@ pub(crate) mod schema_contract_tests;
 pub(crate) mod server_sync_journal;
 pub(crate) mod server_sync_projection;
 mod repair;
-mod kept;
 mod later_checkpoint;
 mod snapshot;
 mod snapshot_archive;
@@ -77,7 +76,6 @@ mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
 pub(crate) use commands::PersistentStoreState;
-pub(crate) use kept::JobStore;
 pub(crate) use snapshot::RevisionReadLease;
 pub(crate) use snapshot::SnapshotRestoreStep;
 
@@ -1270,7 +1268,6 @@ pub(crate) struct PersistentStore {
     ended_takeovers: takeover::EndedTakeovers,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
     closes_later_checkpoint: Option<later_checkpoint::ClosesLaterCheckpoint>,
-    closes_kept: Option<kept::ClosesKept>,
     history_facts: Arc<generation::history_facts::Cache>,
     pub(crate) history_paging: generation::HistoryPaging,
     connection: Connection,
@@ -2025,11 +2022,8 @@ pub(super) fn validate_app_kv_key(key: &str) -> StoreResult<()> {
     })
 }
 
-fn open_device_store(
-    persistent_dir: &Path,
-    check: impl FnOnce(&mut Connection) -> StoreResult<()>,
-) -> Result<device_store::DeviceStore, StoreError> {
-    device_store::DeviceStore::open_checked(persistent_dir, check).map_err(|error| {
+fn open_device_store(persistent_dir: &Path) -> Result<device_store::DeviceStore, StoreError> {
+    device_store::DeviceStore::open(persistent_dir).map_err(|error| {
         let message = format!("device store is unavailable: {error}");
         crate::nlog!("warn", "{message}");
         match error {
@@ -2133,7 +2127,7 @@ impl PersistentStore {
         kei::sweep_abandoned(&snapshots_dir);
 
         let active_readers = Arc::new(snapshot::ActiveReaderRegistry::default());
-        let device_store = open_device_store(&persistent_dir, device_store::create_or_validate);
+        let device_store = open_device_store(&persistent_dir);
         let mut store = Self {
             opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
@@ -2142,7 +2136,6 @@ impl PersistentStore {
             ended_takeovers: takeover::EndedTakeovers::default(),
             active_readers,
             closes_later_checkpoint: None,
-            closes_kept: None,
             history_facts: Arc::default(),
             history_paging: generation::HISTORY_PAGING,
             connection,
@@ -2269,8 +2262,9 @@ impl PersistentStore {
     }
 
     pub(crate) fn open_native_job_store(&self) -> StoreResult<Self> {
-        let connection = self.open_library_connection()?;
-        let mut device_store = self.open_device_connection();
+        let mut connection = crate::sqlite_open::open(&self.database_path)?;
+        schema::initialize(&mut connection)?;
+        let mut device_store = open_device_store(&self.repository_root.join("persistent"));
         if let Ok(device) = &mut device_store {
             // The first connection may run on either store, so both read the same state.
             match &self.device_store {
@@ -2278,11 +2272,7 @@ impl PersistentStore {
                 Err(_) => device.ever_connected.store(lww::ever_connected(&connection)?, std::sync::atomic::Ordering::Release),
             }
         }
-        Ok(self.job_store_on(connection, device_store))
-    }
-
-    fn job_store_on(&self, connection: Connection, device_store: Result<device_store::DeviceStore, StoreError>) -> Self {
-        Self {
+        Ok(Self {
             opened_at_ms: self.opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
@@ -2290,7 +2280,6 @@ impl PersistentStore {
             ended_takeovers: takeover::EndedTakeovers::default(),
             active_readers: Arc::clone(&self.active_readers),
             closes_later_checkpoint: None,
-            closes_kept: None,
             history_facts: Arc::clone(&self.history_facts),
             history_paging: self.history_paging,
             connection,
@@ -2306,7 +2295,7 @@ impl PersistentStore {
             request_history: self.request_history.clone(),
             admission_wait: self.admission_wait,
             waiting_admission: None,
-        }
+        })
     }
 
     pub(crate) fn device_store(&self) -> StoreResult<&device_store::DeviceStore> {
@@ -3966,7 +3955,7 @@ impl PersistentStore {
         };
         let mut lease_ids: Vec<String> = self.revision_leases.keys().cloned().collect();
         lease_ids.sort();
-        let leases = self.revision_leases.values().map(|lease| &*lease.connection);
+        let leases = self.revision_leases.values().map(|lease| &lease.connection);
         let received = received_page_bodies(&self.repository_root)?;
         let mut deleted = Vec::new();
         let due_through = now_ms.saturating_sub(SUPERSEDED_OBJECT_GRACE_MS)

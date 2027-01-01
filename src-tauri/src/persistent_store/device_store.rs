@@ -294,14 +294,6 @@ pub(crate) struct DeviceStore {
 
 impl DeviceStore {
     pub(crate) fn open(persistent_dir: &Path) -> StoreResult<Self> {
-        Self::open_checked(persistent_dir, create_or_validate)
-    }
-
-    /// `open` with `check` in place of the creation or validation of the schema.
-    pub(super) fn open_checked(
-        persistent_dir: &Path,
-        check: impl FnOnce(&mut Connection) -> StoreResult<()>,
-    ) -> StoreResult<Self> {
         let path = persistent_dir.join(DEVICE_DATABASE_FILE);
         let mut connection = crate::sqlite_open::open(path)?;
         connection.execute_batch(
@@ -312,14 +304,18 @@ impl DeviceStore {
             PRAGMA foreign_keys = OFF;
             ",
         )?;
-        check(&mut connection)?;
+        let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        match version {
+            0 => create_schema(&mut connection)?,
+            DEVICE_SCHEMA_VERSION => validate_schema(&connection)?,
+            _ => {
+                return Err(StoreError::SchemaMismatch {
+                    message: format!("unsupported device schema version {version}"),
+                })
+            }
+        }
         connection.execute_batch("CREATE TEMP TABLE plugin_remote_sequences(owner TEXT NOT NULL, space TEXT NOT NULL, key TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(owner,space,key))")?;
-        Ok(Self::on(connection, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))))
-    }
-
-    /// A store without sessions of its own on a connection that `open` set up.
-    pub(super) fn on(connection: Connection, ever_connected: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
-        Self { connection, plugin_writes: Default::default(), plugin_parts: Default::default(), plugin_read_epoch: Uuid::new_v4().to_string(), ever_connected }
+        Ok(Self { connection, plugin_writes: Default::default(), plugin_parts: Default::default(), plugin_read_epoch: Uuid::new_v4().to_string(), ever_connected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) })
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -490,22 +486,6 @@ pub(crate) fn now_ms() -> StoreResult<i64> {
         .as_millis()
         .try_into()
         .map_err(|_| invalid("device clock is out of range"))
-}
-
-/// Whether the table that each connection has for itself is as empty as its opening left it.
-pub(super) fn has_no_remote_sequences(connection: &Connection) -> bool {
-    connection.query_row("SELECT EXISTS(SELECT 1 FROM temp.plugin_remote_sequences)", [], |row| row.get::<_, bool>(0)).is_ok_and(|any| !any)
-}
-
-pub(super) fn create_or_validate(connection: &mut Connection) -> StoreResult<()> {
-    let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    match version {
-        0 => create_schema(connection),
-        DEVICE_SCHEMA_VERSION => validate_schema(connection),
-        _ => Err(StoreError::SchemaMismatch {
-            message: format!("unsupported device schema version {version}"),
-        }),
-    }
 }
 
 fn create_schema(connection: &mut Connection) -> StoreResult<()> {
