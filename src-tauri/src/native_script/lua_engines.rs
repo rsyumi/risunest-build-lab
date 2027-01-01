@@ -14,7 +14,7 @@ enum Kind {
 }
 
 /// The kind a platform runs. A choice of the user would come before it in [`engine`].
-const DEFAULT: Kind = Kind::Box;
+const DEFAULT: Kind = Kind::Native;
 
 impl Kind {
     fn engine(self) -> &'static dyn Engine {
