@@ -1005,8 +1005,8 @@
     {
       "path": "benchmarks/lua-wall/variants/libs.patch",
       "mode": "100644",
-      "bytes": 1693,
-      "sha256": "8cdd3a406ddf53dc779c6737164e592894a13585eb89dd3229fac3c14c685a83"
+      "bytes": 2471,
+      "sha256": "0bb7bbfa88abee63655de5caa046a09eaff01ef3cda58838aee22fda78110a14"
     },
     {
       "path": "benchmarks/lua-wall/variants/polls.patch",

@@ -1,3 +1,15 @@
+diff --git a/crates/lua-src-terminal/lua-5.4.9/llex.c b/crates/lua-src-terminal/lua-5.4.9/llex.c
+index 5fc39a5cd..b5cf802da 100644
+--- a/crates/lua-src-terminal/lua-5.4.9/llex.c
++++ b/crates/lua-src-terminal/lua-5.4.9/llex.c
+@@ -22,6 +22,7 @@
+ #include "llex.h"
+ #include "lobject.h"
+ #include "lparser.h"
++#include "lrisu.h"
+ #include "lstate.h"
+ #include "lstring.h"
+ #include "ltable.h"
 diff --git a/crates/lua-src-terminal/lua-5.4.9/lrisu.c b/crates/lua-src-terminal/lua-5.4.9/lrisu.c
 index 797312ff0..6987021a3 100644
 --- a/crates/lua-src-terminal/lua-5.4.9/lrisu.c
@@ -12,19 +24,25 @@ index 797312ff0..6987021a3 100644
  }
  
 diff --git a/crates/lua-src-terminal/lua-5.4.9/lrisu.h b/crates/lua-src-terminal/lua-5.4.9/lrisu.h
-index c27033f42..79b9a4337 100644
+index c27033f42..384a19ae3 100644
 --- a/crates/lua-src-terminal/lua-5.4.9/lrisu.h
 +++ b/crates/lua-src-terminal/lua-5.4.9/lrisu.h
-@@ -7,6 +7,9 @@
+@@ -2,10 +2,12 @@
+ #ifndef lrisu_h
+ #define lrisu_h
+ #include "lstate.h"
+-/* Runs before every instruction, so only the countdown is inline. A retired
+-** state keeps its countdown at 1, which makes each of its checkpoints due. */
++/* Runs before every instruction, and for every character that the lexer or a
++** pattern reads, so only the countdown is inline. A retired state keeps its
++** countdown at 1, which makes each of its checkpoints due. */
  #define luaR_checkpoint(L) \
-   { if (l_unlikely(--G(L)->risu_countdown == 0)) luaR_due(L); }
- 
-+/* The libraries count inline as well. */
+-  { if (l_unlikely(--G(L)->risu_countdown == 0)) luaR_due(L); }
++  (l_unlikely(--G(L)->risu_countdown == 0) ? luaR_due(L) : (void)0)
 +#define lua_risu_checkpoint(L)	luaR_checkpoint(L)
-+
+ 
  LUAI_FUNC void luaR_due (lua_State *L);
  LUAI_FUNC void luaR_cleanup (lua_State *L, const TValue *value);
- LUAI_FUNC int luaR_checkc (lua_State *L, StkId func, lua_CFunction f);
 diff --git a/crates/lua-src-terminal/lua-5.4.9/lstrlib.c b/crates/lua-src-terminal/lua-5.4.9/lstrlib.c
 index d83946b3d..63c09f6e9 100644
 --- a/crates/lua-src-terminal/lua-5.4.9/lstrlib.c
