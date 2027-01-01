@@ -410,7 +410,7 @@ async fn no_tool_starts_between_the_last_pass_of_its_round_and_the_cancel_of_the
     card["chats"][0]["scriptstate"]["$graphmem_graph"] = json!("[]");
     card["triggerscript"] = json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":r#"
         listenEdit("editOutput", function(id, value)
-            sleep(id, 200):await()
+            sleep(id, 800):await()
             return value .. " (edited)"
         end)"#}]}]);
     let mut harness = setup_database(db);

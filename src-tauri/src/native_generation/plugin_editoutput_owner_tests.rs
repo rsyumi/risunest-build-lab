@@ -1130,7 +1130,7 @@ async fn nothing_starts_between_the_last_pass_and_the_cancel_of_the_stop_that_wa
             (Vec::new(), (next == "early").then(Arc::default)),
         ]), if next == "running" { Reply::HoldHeaders } else { reply(r#"" More.""#, None) }]).await;
         let edit = r#"listenEdit("editOutput", function(id, value)
-            if value ~= "One," then sleep(id, 200):await() end
+            if value ~= "One," then sleep(id, 800):await() end
             return value .. " (edited)"
         end)"#;
         let mut root = json!({"useStreaming":true,"subModel":"ollama-hosted"});

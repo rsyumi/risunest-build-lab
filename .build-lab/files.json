@@ -16192,7 +16192,7 @@
       "path": "src-tauri/src/native_generation/plugin_editoutput_owner_tests.rs",
       "mode": "100644",
       "bytes": 77792,
-      "sha256": "8bea291f95cf84a717d1957169a3b3b3b3c896cf7cadf6cb3838b450d0c3e507"
+      "sha256": "7bf20662660c4843119353c322ce99bbc23321e1b0486bef6596f766c1b047b8"
     },
     {
       "path": "src-tauri/src/native_generation/plugin_editprocess_owner_tests.rs",
@@ -16504,7 +16504,7 @@
       "path": "src-tauri/src/native_generation/tool_send_chat_tests.rs",
       "mode": "100644",
       "bytes": 115138,
-      "sha256": "e175821264e926e2ff0f9802c4c0f2c1bd40271251b5f65afa99e1329c313f1b"
+      "sha256": "45996df91e6f9fa521d4c02da29ccceaeb4308a360e15311f334f6d6eaa069ee"
     },
     {
       "path": "src-tauri/src/native_generation/tool_send_families_tests.rs",
