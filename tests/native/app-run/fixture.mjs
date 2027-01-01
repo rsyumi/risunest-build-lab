@@ -238,9 +238,9 @@ export const failing = () => character('failing', 'Failing card', [chat('failing
     { triggerscript: [lua('listenEdit("editOutput", function(id, value) error("no tide table") end)')] })
 export const failingModule = { id: 'app-run-fails', name: 'Failing module', description: '', regex: [], lorebook: [],
     trigger: [lua('listenEdit("editOutput", function(id, value) error("no harbour bell") end)')] }
-/** A character with a rule that never comes to an end in a long row of the same letter. */
+/** A character with a rule that does not come to an end in a long row of the same letter, whose groups divide it in every way. */
 export const searching = () => character('searching', 'Searching', [chat('searching-chat', 'Searching chat', longChat('ZS', 6))],
-    { customscript: [{ comment: 'rows', type: 'editoutput', in: '(?=a)(?:a+)+$', out: 'a row', flag: 'g', ableFlag: true }] })
+    { customscript: [{ comment: 'rows', type: 'editoutput', in: '(?=a)(a*)(a*)(a*)(a*)(a*)(a*)(a*)(a*)(a*)(a*)\\1\\2\\3\\4\\5\\6\\7\\8\\9\\10$', out: 'a row', flag: 'g', ableFlag: true }] })
 
 const light = { bgcolor: '#fdf6e3', darkbg: '#eee8d5', borderc: '#93a1a1', selected: '#d9d2bd', draculared: '#dc322f', textcolor: '#073642', textcolor2: '#586e75',
     darkBorderc: '#c9c2ad', darkbutton: '#e4ddc8', type: 'light' }

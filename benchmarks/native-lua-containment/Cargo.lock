@@ -213,6 +213,7 @@ dependencies = [
 name = "risunest-native-lua-containment"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mlua",
  "risunest-native-lua-experimental",
  "serde",

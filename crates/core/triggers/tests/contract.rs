@@ -8,7 +8,7 @@ use risunest_ir::json::{parse_json, stringify};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, OutputShape, ProviderOutput, ResponseKind};
 use risunest_ir::rng::Tape;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaDeadline, LuaMode, LuaReply, LuaTrigger, MessageEdit, StageError, Step, TokenCounter, TokenInput,
+    Effect, HostReply, HostRequest, LuaDeadline, LuaMode, LuaReply, LuaTrigger, MessageEdit, Pattern, PatternEngine, PatternMatch, StageError, Step, TokenCounter, TokenInput,
     TriggerMode, TriggerOutput, TriggerRunner,
 };
 use risunest_ir::text::Text;
@@ -643,6 +643,37 @@ fn a_search_past_a_limit_finds_nothing_and_the_run_goes_on() {
     let split = format!(r#"["{STUCK}"]"#);
     assert_eq!(writes, [("extracted", "[]"), ("tested", "0"), ("replaced", STUCK), ("split", split.as_str()), ("found", "[0]"), ("a", "1")]
         .map(|(name, value)| (name.to_string(), value.to_string())));
+}
+
+#[test]
+fn a_match_that_begins_before_the_end_of_the_last_one_does_not_end_the_run() {
+    /// Finds two units from each place, as an engine would that goes back over half of a character.
+    struct Back;
+    impl PatternEngine for Back {
+        fn compile(&mut self, _: &Text, _: &Text, _: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> { Ok(Box::new(Back)) }
+    }
+    impl Pattern for Back {
+        fn exec_units(&self, input: &[u16], last_index: usize, _: &Budget) -> Result<Option<PatternMatch>, StageError> {
+            let start = last_index.saturating_sub(1);
+            Ok((last_index + 1 < input.len()).then(|| PatternMatch { groups: vec![Some(start..last_index + 1)] }))
+        }
+        fn group_names(&self) -> &[(Text, usize)] { &[] }
+    }
+    let budget = budget();
+    let effects = [r#"{"type":"v2ReplaceString","sourceType":"value","source":"abcd","regexType":"value","regex":"x","flagsType":"value","flags":"g",
+        "resultType":"value","result":"$&","replacementType":"value","replacement":"-","outputVar":"replaced","indent":0}"#,
+        r#"{"type":"v2SplitString","sourceType":"value","source":"abcd","delimiterType":"regex","delimiter":"x","outputVar":"split","indent":0}"#].join(",");
+    let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":true,"triggerscript":[{{"comment":"t","type":"start","conditions":[],"effect":[{effects}]}}]}}}}"#), &budget);
+    let record = character(&database, &budget);
+    let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+    let tape = SharedTape::new(Vec::new());
+    let mut run = TriggerRun::new(input, processor(&database, tape.clone(), &budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()), Back, tape, CountingIds(0));
+    let Step::Done(output) = run.run(request(TriggerMode::Start, None, None, &budget), &budget).unwrap() else { panic!("the run asks for nothing") };
+    let writes: Vec<(String, String)> = output.effects.iter().filter_map(|effect| match effect {
+        Effect::ChatVariable { name, value: Value::Text(value) } => Some((string(name), string(value))),
+        _ => None,
+    }).collect();
+    assert_eq!(writes, [("replaced", "aabbcd"), ("split", r#"["","","","d"]"#)].map(|(name, value)| (name.to_string(), value.to_string())));
 }
 
 #[test]
