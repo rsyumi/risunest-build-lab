@@ -411,7 +411,11 @@ impl Runtime {
         };
         if let Some(request) = &active.waiting { return Step::Awaiting(request.clone()); }
         let arguments = std::mem::take(&mut active.arguments);
-        let result = active.thread.resume_first(arguments);
+        let mut result = active.thread.resume_first(arguments);
+        if let (Ok(_), ResultMode::Ignore, ThreadStatus::Finished, Some(profile)) =
+            (&result, &active.result_mode, active.thread.status(), &self.profile) {
+            result = profile.end_source.call(());
+        }
         if let Some(reason) = self.terminal() { return self.retire(reason); }
         match result {
             Err(error) => {

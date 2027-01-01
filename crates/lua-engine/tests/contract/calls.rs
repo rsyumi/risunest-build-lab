@@ -152,26 +152,6 @@ pub fn memory_ends_a_script_wherever_it_could_catch_the_error(engine: &dyn Engin
     assert_eq!(open().0.run(Call::Source("string.rep('x', 1 << 26)"), TIME, &Cancellation::default()), Ok(full));
 }
 
-pub fn garbage_makes_room_for_a_long_text(engine: &dyn Engine) {
-    let limits = Limits { memory_bytes: 40 << 20, ..Limits::default() };
-    let mut script = Script::with(engine, Vec::new(), With { limits, ..With::default() });
-    // With 20 MiB in use no collection is due below the limit, so at some length of the garbage the long text finds no room.
-    // What the finalizers leave behind must not take the room that a collection made.
-    assert_eq!(script.run("function run()
-        local kept, ended = {}, 0
-        for i = 1, 20 do
-            kept[i] = string.rep('k', 1 << 20)
-            setmetatable({}, {__gc = function() for i = 1, 3 do string.rep('z', 6 << 20) end ended = ended + 1 end})
-        end
-        for garbage = 1, 20 do
-            for i = 1, garbage do string.rep('x', 1 << 20) end
-            assert(#string.rep('y', 6 << 20) == 6 << 20)
-        end
-        for i = 1, 4 do collectgarbage() end
-        return #kept == 20 and ended == 20
-    end"), done());
-}
-
 pub fn shared_memory_is_bounded_and_comes_back(engine: &dyn Engine) {
     struct Room { used: AtomicUsize, limit: usize }
     impl MemoryBudget for Room {

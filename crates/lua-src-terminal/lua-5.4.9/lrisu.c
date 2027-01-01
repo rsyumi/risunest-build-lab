@@ -36,16 +36,6 @@ LUA_API int lua_risu_reason (lua_State *L) {
   return G(L)->risu_reason;
 }
 
-/* The collection that follows a refused allocation ('tryagain' in lmem.c), for
-** memory that a library asks the allocator for itself. It runs no finalizer.
-** Returns 0 where none may run. */
-LUA_API int lua_risu_reclaim (lua_State *L) {
-  global_State *g = G(L);
-  if (!completestate(g) || g->gcstopem || g->risu_reason) return 0;
-  luaC_fullgc(L, 1);
-  return 1;
-}
-
 /* The countdown of a checkpoint has run out. */
 void luaR_due (lua_State *L) {
   global_State *g = G(L);

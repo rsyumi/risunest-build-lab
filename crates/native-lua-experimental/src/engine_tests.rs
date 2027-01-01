@@ -83,3 +83,15 @@ fn reentrant_variable_conversion_shares_one_quota_and_releases_its_input_leases(
     assert_eq!(runtime.run(Call::Source(source), Duration::from_secs(5), &Cancellation::default()), Ok(Outcome::Stopped("lua-host-limit".into())));
     assert_eq!((writes.get(), used.get()), (1, 0));
 }
+
+// Every function of the app runs under a guard. This is a panic that no guard sees.
+#[test]
+fn a_panic_beside_the_vm_ends_the_runtime() {
+    let mut runtime = NATIVE.open(Setup { limits: Limits::default(), memory: None, modules: &[], functions: Vec::new(), packed: false,
+        services: Services::default() }).unwrap();
+    let mut run = |source| runtime.run(Call::Source(source), Duration::from_secs(5), &Cancellation::default());
+    assert_eq!(run("count = 1"), Ok(Outcome::Loaded));
+    engine::BREAKS.set(true);
+    assert_eq!(run("count = 2"), Err(Error::Panic));
+    assert_eq!(run("count = 3"), Ok(Outcome::Terminal(Terminal::Cancelled)));
+}

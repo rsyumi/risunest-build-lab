@@ -9,6 +9,12 @@ pub static NATIVE: &dyn Engine = &Native;
 
 struct Native;
 
+#[cfg(test)]
+thread_local! {
+    /// Makes the next run of this thread panic in the Rust around the VM.
+    pub(super) static BREAKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Engine for Native {
     fn about(&self) -> About {
         About { name: "native", language: Language::Lua54, isolated: false, bytecode: false, memory: MemoryCount::Heap }
@@ -81,7 +87,10 @@ impl contract::Runtime for Runtime {
                 Call::Handler { name, arguments } => self.start_handler(name, arguments, duration, cancellation)?,
             }
             loop {
-                match self.step() {
+                let step = self.step();
+                #[cfg(test)]
+                if BREAKS.replace(false) { panic!("injected panic beside the VM"); }
+                match step {
                     Step::Suspended => continue,
                     step => return Ok(step),
                 }

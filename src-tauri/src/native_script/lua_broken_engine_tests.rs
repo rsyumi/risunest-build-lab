@@ -4,7 +4,7 @@ use super::*;
 use super::super::lua_edit::{Call as Job, CallOutcome, CallStatus, NestedCall, OwnerCalls, PANICKED, TEST_KEY};
 use super::super::lua_view::Overlay;
 use risunest_lua_engine::{About, AsyncText, Call, Engine, Error, Function, GateArgument, Interaction, InteractionReply, Language, MemoryCount,
-    Outcome, Runtime, Scalar, Services, Setup, Terminal, TimerCall, VariableValue, Wait};
+    Outcome, Runtime, Scalar, Services, Setup, Terminal, TimerCall, VariableReturn, VariableValue, Wait};
 use std::{sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex}, time::Instant};
 
 /// The functions of the app in the hands of a script.
@@ -110,6 +110,11 @@ fn every_function_checks_the_access_key_in_the_call_itself() {
                 // The prompt is the argument `LLMMain` reads before the key.
                 let value = if name.contains("LLMMain") { text("[]") } else { text("0") };
                 if ask(function, &[key.clone(), value, text("text"), text("text")]) { seen.lock().unwrap().push(name.clone()); }
+                // What only reads shows its refusal in what it gives back.
+                if let ("getDescription" | "getBackgroundEmbedding", Function::Values(call)) = (name.as_str(), function) {
+                    let given = call(vec![VariableValue::scalar(Scalar::String("another key".into()), Limits::default().values)]);
+                    assert!(matches!(given, Ok(VariableReturn::NoValues)), "{name}");
+                }
             }
             Ok(Outcome::Handler(Scalar::Nil))
         });
@@ -192,6 +197,24 @@ fn a_broken_engine_ends_its_script_alone_and_the_next_call_gets_a_new_one() {
 }
 
 #[test]
+fn an_engine_that_breaks_while_it_opens_leaves_its_reason_in_the_log() {
+    struct Closed;
+    impl Engine for Closed {
+        fn about(&self) -> About {
+            About { name: "closed", language: Language::Lua54, isolated: true, bytecode: false, memory: MemoryCount::Whole }
+        }
+        fn open(&self, _: Setup<'_>) -> Result<Box<dyn Runtime>, Error> { Err(Error::Fault("synthetic fault of an opening engine".into())) }
+        fn check_syntax(&self, _: &[u8]) -> Result<Option<Vec<u8>>, Error> { Ok(None) }
+    }
+    let mut host = host();
+    host.engine = &Closed;
+    let status = handled(&mut host, "", false, LuaDeadline::Listener, &Cancellation::default()).0.unwrap().status;
+    assert_eq!(status, CallStatus::InitFailed("the Lua engine crashed while it ran the script".into()));
+    assert!(crate::native_log::global_state().tail(None).iter()
+        .any(|entry| entry.message == "lua-engine-fault synthetic fault of an opening engine"));
+}
+
+#[test]
 fn the_listeners_behind_a_broken_engine_still_run() {
     let broke = AtomicUsize::new(0);
     let mut host = host();
@@ -226,7 +249,7 @@ fn a_loop_of_notices_ends_and_a_long_text_names_no_message() {
         (asked.len(), outcome.unwrap().status)
     };
     assert_eq!(run("for _ = 1, 4096 do alertNormal(id, 'x') end"), (4096, CallStatus::Returned));
-    assert_eq!(run("for _ = 1, 4097 do alertNormal(id, 'x') end"), (4096, CallStatus::Stopped("lua-host-limit".into())));
+    assert_eq!(run("for _ = 1, 4097 do alertNormal(id, 'x') end"), (4096, CallStatus::Stopped("lua-too-many-notices".into())));
     assert_eq!(run("reloadChat(id, '12')"), (1, CallStatus::Returned));
     assert_eq!(run("reloadChat(id, string.rep('1', 33))"), (0, CallStatus::Returned));
 }
