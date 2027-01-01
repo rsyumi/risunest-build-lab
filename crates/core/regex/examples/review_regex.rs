@@ -135,16 +135,22 @@ fn long(texts: &str, lines: &str, seed: u64) {
                 let budget = Budget::new(Limits { max_owned_bytes: bytes, max_json_bytes: 1, max_text_units: 1 << 24, max_values: 1, max_depth: 1, max_work: usize::MAX >> 1 }, Default::default()).unwrap();
                 let (started, mut found) = (Instant::now(), Vec::new());
                 let end = global.each_match(&text, limits, &budget, |g| { found.push(g.clone()); Ok(()) });
-                (end.is_ok().then_some(found), started.elapsed().as_secs_f64() * 1000.0)
+                let took = started.elapsed().as_secs_f64() * 1000.0;
+                let why = match &end { Ok(()) => String::new(), Err(error) => format!("{error:?} after {took:.0} ms, peak {}", budget.peak_bytes()) };
+                (end.is_ok().then_some(found), took, why)
             };
-            let (plain, took) = run(u64::MAX, 3_000_000, 1 << 30);
+            let (plain, took, _) = run(u64::MAX, 3_000_000, 1 << 30);
             let most = if plain.is_some() { 400_000_000 } else { 200_000 };
             for (patience, bytes) in [(0, 1 << 30), (32, 1 << 30), (rng.below(40) as u64, (1 << 16) * (1 + rng.below(3)) + 30_000)] {
-                let (found, with) = run(patience, most, bytes);
+                let (found, with, why) = run(patience, most, bytes);
                 chains += 1;
+                // A plan or the text itself can need more than little room, with the memory or without it.
+                let same = if bytes == 1 << 30 { None } else { Some(run(u64::MAX, 3_000_000, bytes).0) };
+                let plain = same.as_ref().unwrap_or(&plain);
                 match (&plain, &found) {
                     (Some(plain), Some(found)) if plain == found => matches += found.len() as u64,
-                    (Some(_), _) => { wrong += 1; println!("LONG {} /{}/{flags} patience {patience} bytes {bytes} in {} units: {}", if found.is_some() { "differs" } else { "ends" }, show(&pattern), text.len(), if text.len() < 400 { show(&text) } else { String::new() }); }
+                    (Some(_), _) => { wrong += 1; if let Ok(file) = std::env::var("DUMP") { use std::io::Write; let list = |v: &[u16]| v.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(","); writeln!(std::fs::OpenOptions::new().append(true).create(true).open(file).unwrap(), "ends-{patience}-{bytes}\t{flags}g\t{}\t{}", list(&pattern), list(&text)).unwrap(); }
+                        println!("LONG {} ({why}; plain {took:.1} ms) /{}/{flags} patience {patience} bytes {bytes} in {} units: {}", if found.is_some() { "differs" } else { "ends" }, show(&pattern), text.len(), if text.len() < 400 { show(&text) } else { String::new() }); }
                     (None, Some(_)) => saved += 1,
                     _ => unknown += 1,
                 }
@@ -166,6 +172,23 @@ fn long(texts: &str, lines: &str, seed: u64) {
     let median = slower.get(slower.len() / 2).map_or(0.0, |s| s.0);
     for (ratio, what) in slower.iter().take(12) { println!("SLOWER {ratio:.1} {what}"); }
     println!("LONGSUM patterns {patterns} chains {chains} matches {matches} searches {searches} only-with-memory {saved} unknown {unknown} wrong {wrong} timed {} median {median:.2}", slower.len());
+}
+
+/// Steps and time of one dumped case by the room that the run has.
+fn rooms(lines: &str) {
+    for line in std::fs::read_to_string(lines).unwrap().lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let (pattern, text) = (units(parts[2]), units(parts[3]));
+        let global = CompiledPattern::compile(&pattern, parts[1]).unwrap();
+        println!("/{}/{} in {} units", show(&pattern), parts[1], text.len());
+        for (patience, bytes) in [(u64::MAX, 1usize << 30), (0, 95_536), (0, 161_072), (0, 226_608), (0, 1 << 20), (0, 4 << 20), (0, 1 << 30), (32, 1 << 30)] {
+            let budget = Budget::new(Limits { max_owned_bytes: bytes, max_json_bytes: 1, max_text_units: 1 << 24, max_values: 1, max_depth: 1, max_work: 1 << 42 }, Default::default()).unwrap();
+            let limits = MatchLimits { patience, ..DEFAULT_MATCH_LIMITS };
+            let (started, mut count) = (Instant::now(), 0);
+            let end = global.each_match(&text, limits, &budget, |_| { count += 1; Ok(()) });
+            println!("  patience {patience} bytes {bytes}: {:?} {count} matches, {:.2} ms, work left of 2^42 {}, peak {}", end.map(|_| ()), started.elapsed().as_secs_f64() * 1000.0, (0..43).rev().fold(0usize, |left, bit| if budget.work(1 << bit).is_ok() { left + (1 << bit) } else { left }), budget.peak_bytes());
+        }
+    }
 }
 
 /// Lines of name, flags, pattern, text units. Times a replacement of each.
@@ -199,6 +222,7 @@ fn main() {
         "compare" => compare(&args[2], &args[3]),
         "print" => print(&args[2], &args[3]),
         "time" => time(&args[2]),
+        "rooms" => rooms(&args[2]),
         "long" => long(&args[2], &args[3], args[4].parse().unwrap()),
         _ => panic!(),
     }).unwrap().join().unwrap();

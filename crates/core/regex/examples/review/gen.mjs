@@ -5,10 +5,11 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 const [,, mode, ...args] = process.argv
 function rng(seed) { let s = BigInt(seed) * 0x9e3779b97f4a7c15n & 0xffffffffffffffffn
+  s = (s ^ (s >> 30n)) * 0xbf58476d1ce4e5b9n & 0xffffffffffffffffn; s = (s ^ (s >> 29n)) * 0x94d049bb133111ebn & 0xffffffffffffffffn; s ^= s >> 32n
   const next = () => { s = (s + 0x9e3779b97f4a7c15n) & 0xffffffffffffffffn; let z = s; z = (z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n & 0xffffffffffffffffn; z = (z ^ (z >> 27n)) * 0x94d049bb133111ebn & 0xffffffffffffffffn; return Number((z ^ (z >> 31n)) >> 12n) }
   return n => next() % n }
-const alphabets = [['a','b'],['a','b','c'],['a','A','b'],['\ud83d','\ude00','a'],['s','\u017f','S','k','\u212a'],['a','\n',' '],['i','I','\u0130','\u0131'],['a','b','\ud83d\ude00']]
-const depth = [6,4,4,5,3,4,3,4]
+const alphabets = [['a','b'],['a','b','c'],['a','A','b'],['\ud83d','\ude00','a'],['s','\u017f','S','k','\u212a'],['a','\n',' '],['i','I','\u0130','\u0131'],['a','b','\ud83d\ude00'],['\u03c3','\u03c2','\u03a3','a'],['\u00df','\u1e9e','s','\u017f'],['\u00e5','\u00c5','\u212b','k','\u212a'],['\u0390','\u1fd3','\ufb05','\ufb06'],['\ud801\udc00','\ud801\udc28','a','\ud801'],['\u03b8','\u03d1','\u03f4','\u0398'],['\u00b5','\u03bc','\u039c','1']]
+const depth = [6,4,4,5,3,4,3,4,3,3,3,3,3,3,3]
 const str = units => { let r = ''; for (const u of units) r += String.fromCharCode(u); return r }
 const unitsOf = s => Array.from({ length: s.length }, (_, i) => s.charCodeAt(i))
 if (mode === 'texts') {
@@ -65,6 +66,24 @@ if (mode === 'texts') {
       if (k < 16) { groups++; return { s: `\u0002${gen(size - 1).s})` } }
       return { s: pick(looks) + gen(size - 1).s + ')' }
     }
+    const ch = () => { const c = pick(alphabet); return c === '\n' ? '\\n' : one(6) ? pick(['z', '1', 'b']) : c }
+    const cls = () => pick([() => `[${ch()}${ch()}]`, () => `[^${ch()}]`, () => '.', () => '[^]', () => '\\w', () => '\\W', () => '\\d', () => '\\D', () => `[${ch()}\\d]`, () => `[a-${pick(['c', 'z', '\u00ff', '\u2fff'])}]`, () => '[\u0370-\u03ff]', () => '[\ud83d-\ude00]', () => V ? pick(['[\\p{L}--[a-z]]', '[\\w&&[^a]]', '\\p{Lu}', '\\P{Ll}']) : U ? pick(['\\p{L}', '\\p{Lu}', '\\P{Ll}', '\\p{ASCII}']) : '\\s'])()
+    const item = d => { const k = r(22)
+      if (k < 5) return ch() + (one(2) ? ch() : '')
+      if (k < 8) return cls()
+      if (k < 10) return ch() + pick(['*', '+', '?', '{2}', '*?', '{0}', '{1,2}']) + (one(3) ? '' : ch())
+      if (k < 11) return cls() + pick(['*', '+', '?', '*?']) + (one(3) ? '' : ch())
+      if (k < 12) return ''
+      if (k < 14) return pick(['^', '$', '\\b', '\\B']) + (one(3) ? '' : ch())
+      if (k < 16 && d) return pick(looks) + list(d - 1) + ')' + (one(4) ? '' : ch())
+      if (k < 18 && d) return wrap(list(d - 1)) + pick(['', '*', '+', '?', '{2}', '{0,2}', '+?']) + (one(2) ? '' : ch())
+      if (k < 20 && d) { groups++; return `\u0002${list(d - 1)})` + pick(['', '', '*', '?']) }
+      if (k < 21) return '\u0001' + (one(2) ? ch() : '')
+      if (V) return `[\\q{${ch()}${ch()}|${ch()}|${ch()}${ch()}${ch()}}${one(2) ? ch() : ''}]`
+      return ch() }
+    const list = d => Array.from({ length: one(4) ? 1 : 2 + r(one(5) ? 9 : 3) }, () => item(d) + (one(3) && d ? item(d - 1) : '')).join('|')
+    const starts = () => (one(4) ? item(1) : '') + pick([() => wrap(list(2)), () => list(2), () => `(?<=${list(2)})`, () => `(?<!${list(1)})`, () => `(?=${list(2)})`])() + (one(2) ? item(1) : '')
+    let V = false, U = false
     const simple = a => a && !'^$\\b\\B'.includes(a) && a !== '\u0001' ? (/^(\[.*\]|\\.|.|\\n)$/su.test(a) ? a : wrap(a)) + quant() : a
     const lines = [], texts = sets
     const box = vm.createContext({})
@@ -82,11 +101,10 @@ if (mode === 'texts') {
       return [a >>> 0, b >>> 0] })()`)
     let invalid = 0, slow = 0
     while (lines.length < count) {
-      const set = pick([0,0,0,0,1,2,2,3,3,4,5,6,7]); alphabet = alphabets[set]; groups = 0
-      let s = gen(3 + r(10)).s
-      if (one(3)) s += gen(1 + r(5)).s
+      const set = focus === 'starts' ? pick([0,1,2,3,3,4,4,5,6,7,8,9,10,11,12,12,13,14]) : pick([0,0,0,0,1,2,2,3,3,4,5,6,7]); alphabet = alphabets[set]; groups = 0; const unicode = one(3), v = one(6); V = v; U = unicode || v
+      let s = focus === 'starts' ? starts() : gen(3 + r(10)).s
+      if (focus !== 'starts' && one(3)) s += gen(1 + r(5)).s
       if (!groups && s.includes('\u0001')) { groups = 1; s = '\u0002' + gen(2).s + ')' + s }
-      const unicode = one(3), v = one(6)
       let flags = (one(3) || ((set === 2 || set === 4 || set === 6) && !one(4)) ? 'i' : '') + (one(4) ? 'm' : '') + (one(4) ? 's' : '') + (v ? 'v' : unicode ? 'u' : '')
       const named = one(5)
       let n = 0
