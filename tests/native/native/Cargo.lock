@@ -4636,8 +4636,6 @@ dependencies = [
  "risunest-formats",
  "risunest-ir",
  "risunest-lorebook",
- "risunest-lua-box",
- "risunest-lua-engine",
  "risunest-memory",
  "risunest-native-lua-experimental",
  "risunest-network-log",
@@ -4769,27 +4767,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "risunest-lua-box"
-version = "0.1.0"
-dependencies = [
- "brotli-decompressor",
- "cc",
- "risunest-lua-engine",
- "risunest-lua-wire",
-]
-
-[[package]]
-name = "risunest-lua-engine"
-version = "0.1.0"
-
-[[package]]
-name = "risunest-lua-wire"
-version = "0.1.0"
-dependencies = [
- "risunest-lua-engine",
-]
-
-[[package]]
 name = "risunest-memory"
 version = "0.1.0"
 dependencies = [
@@ -4804,7 +4781,6 @@ name = "risunest-native-lua-experimental"
 version = "0.1.0"
 dependencies = [
  "mlua",
- "risunest-lua-engine",
  "serde",
  "serde_json",
 ]

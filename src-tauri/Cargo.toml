@@ -36,8 +36,6 @@ risunest-formats = { path = "../crates/core/formats" }
 risunest-render = { path = "../crates/core/render" }
 risunest-cbs-experimental = { path = "../crates/cbs-experimental" }
 risunest-triggers = { path = "../crates/core/triggers" }
-risunest-lua-box = { path = "../crates/lua-box" }
-risunest-lua-engine = { path = "../crates/lua-engine" }
 risunest-native-lua-experimental = { path = "../crates/native-lua-experimental" }
 risunest-providers = { path = "../crates/core/providers" }
 risunest-services = { path = "../crates/core/services" }

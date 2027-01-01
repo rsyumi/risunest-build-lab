@@ -779,7 +779,6 @@ static void finishCcall (lua_State *L, CallInfo *ci) {
     lua_unlock(L);
     n = (*ci->u.c.k)(L, status, ci->u.c.ctx);  /* call continuation */
     lua_lock(L);
-    lua_risu_pollnow(L);
     api_checknelems(L, n);
   }
   luaD_poscall(L, ci, n);  /* finish 'luaD_call' */
