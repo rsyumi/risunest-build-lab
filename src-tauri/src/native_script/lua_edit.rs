@@ -2036,7 +2036,7 @@ impl Engine {
                 self.runtime.run(lua::Call::Handler { name: &utf16(name), arguments: &arguments }, duration, &cancellation)
             }
         };
-        self.spent = !matches!(&outcome, Ok(outcome) if outcome.reusable());
+        self.spent = self.runtime.spent() || !matches!(&outcome, Ok(outcome) if outcome.reusable());
         self.shared.binding.borrow_mut().take();
         self.shared.journal.borrow_mut().take();
         let (stopped, cancelled) = self.shared.bridge.borrow_mut().take().map_or((None, false), |current| (current.stopped.get(), current.cancelled.get()));
@@ -2287,23 +2287,33 @@ impl LuaHost {
         let budget = if key.1 == EditMode::Output.listener() && code.starts_with(super::lua_thread::TEST_NO_OUTPUT_MEMORY) {
             Some(super::lua_thread::exhausted_budget())
         } else { budget };
-        let mut engine = match Engine::new(self.engine, limits, budget) {
-            Ok(engine) => engine,
-            // Lua can report a refused stack expansion as a stack error during API registration.
-            Err(lua::Error::Memory | lua::Error::Stack) => return Ok(Init::Failed(stopped_message(lua::MEMORY_LABEL))),
-            Err(lua::Error::Panic) => return Ok(Init::Panicked),
-            Err(lua::Error::Fault(what)) => {
-                log_fault(&what);
-                return Ok(Init::Failed(stopped_message(FAULT)));
-            }
-            Err(error) => return Err(error.to_string()),
+        let mut loads = 0;
+        let (engine, run) = loop {
+            let mut engine = match Engine::new(self.engine, limits, budget.clone()) {
+                Ok(engine) => engine,
+                // Lua can report a refused stack expansion as a stack error during API registration.
+                Err(lua::Error::Memory | lua::Error::Stack) => return Ok(Init::Failed(stopped_message(lua::MEMORY_LABEL))),
+                Err(lua::Error::Panic) => return Ok(Init::Panicked),
+                Err(lua::Error::Fault(what)) => {
+                    log_fault(&what);
+                    return Ok(Init::Failed(stopped_message(FAULT)));
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+            let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);
+            // Top-level code has no key, so its writes are refused.
+            let terms = Terms { permissions: Permissions::Safe, duration: self.deadlines.of(key.3), cancellation: cancellation.clone(), bridge };
+            let run = engine.run(Start::Load(&text), source, journal, terms);
+            edits.extend(std::mem::take(&mut *engine.shared.edits.borrow_mut()));
+            loads += 1;
+            // The engine can have ended although the code ran well. A new one runs it once more.
+            if loads > 1 || !engine.spent || !matches!(run, Ok(Run::Initialized)) { break (engine, run); }
         };
-        let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);
-        // Top-level code has no key, so its writes are refused.
-        let terms = Terms { permissions: Permissions::Safe, duration: self.deadlines.of(key.3), cancellation: cancellation.clone(), bridge };
-        let run = engine.run(Start::Load(&text), source, journal, terms);
-        edits.extend(std::mem::take(&mut *engine.shared.edits.borrow_mut()));
         Ok(match run? {
+            Run::Initialized if engine.spent => {
+                log_fault("it ended with the code it had loaded");
+                Init::Failed(stopped_message(FAULT))
+            }
             Run::Initialized => {
                 self.engines.insert(key.clone(), (engine, 0));
                 Init::Ready

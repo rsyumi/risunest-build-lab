@@ -62,10 +62,14 @@ pub trait Engine: Sync {
 pub trait Runtime {
     /// Runs one call to its end. Time the app takes for [`Services::wait`] and for an [`AsyncText`] does not count against
     /// `duration`; `cancellation` ends the call at any time. Only after an [`Outcome`] that is [`Outcome::reusable`] may the
-    /// runtime run again. After any other outcome and after an error the app closes it.
+    /// runtime run again, if it is not [`Runtime::spent`]. After any other outcome and after an error the app closes it.
     ///
     /// A panic of a function of the app arrives here as [`Error::Panic`], whatever the script made of it.
     fn run(&mut self, call: Call<'_>, duration: Duration, cancellation: &Cancellation) -> Result<Outcome, Error>;
+
+    /// Whether the runtime ended with its last call, which can be also after an outcome that is [`Outcome::reusable`]. Then
+    /// that outcome holds, and the app closes the runtime and opens a new one for the next call.
+    fn spent(&self) -> bool { false }
 }
 
 /// All a runtime gets when it opens.

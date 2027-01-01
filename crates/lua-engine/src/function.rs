@@ -197,6 +197,7 @@ pub trait HistorySink {
     /// mark the progress.
     fn direct(&self) -> bool;
 
+    /// The engine runs nothing of the script here, so the app may have its state in use.
     fn emit(&mut self, event: HistoryEvent<'_>) -> bool;
 
     /// The rows as JSON, in one piece. The engine may run a finalizer of the script here, so nothing that a function of the

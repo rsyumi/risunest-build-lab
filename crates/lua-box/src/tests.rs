@@ -322,16 +322,22 @@ fn an_idle_engine_gives_back_what_it_does_not_use() {
 
 #[test]
 fn the_end_of_the_objects_of_a_script_does_not_change_its_run() {
-    for (end, after) in [("error('no')", Ok(Outcome::Loaded)), ("ended = true", Ok(Outcome::Loaded)), ("while true do end", Err(Error::Fault("it has ended".into())))] {
+    for (end, spent) in [("error('no')", false), ("ended = true", false), ("while true do end", true), ("cancel() while true do end", true)] {
         let account = Account::new(usize::MAX);
-        let mut engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(Vec::new()) }).unwrap();
+        let (cancellation, cancelled) = (Cancellation::default(), Rc::new(Cell::new(None)));
+        let (own, at) = (cancellation.clone(), cancelled.clone());
+        let cancel = Function::scalars(move |_| { own.cancel(); at.set(Some(Instant::now())); Ok(ScalarReturn::NoValues.into()) });
+        let mut engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(vec![("cancel", cancel)]) }).unwrap();
         assert_eq!(run(&mut engine, LARGE), Ok(Outcome::Loaded));
         let fresh = account.used();
-        let outcome = run(&mut engine, &format!("local object = setmetatable({{('x'):rep(12 << 20)}}, {{__gc = function() {end} end}}) large('9000') assert(object)"));
-        assert_eq!(outcome, Ok(Outcome::Loaded), "{end}");
+        let source = format!("local object = setmetatable({{('x'):rep(12 << 20)}}, {{__gc = function() {end} end}}) large('9000') assert(object)");
+        assert_eq!(engine.run(Call::Source(&source), LONG, &cancellation), Ok(Outcome::Loaded), "{end}");
+        // The app waits for the answer meanwhile.
+        if let Some(at) = cancelled.get() { assert!(at.elapsed() < RESTING / 2, "{:?}", at.elapsed()); }
         // What such an object holds is free too, which takes a second collection.
         assert!(account.used() < fresh + 2 * MIB, "{} bytes, and {fresh} before", account.used());
-        assert_eq!(run(&mut engine, "assert(kept)"), after, "{end}");
+        assert_eq!(engine.spent(), spent, "{end}");
+        if !spent { assert_eq!(run(&mut engine, "assert(kept)"), Ok(Outcome::Loaded), "{end}"); }
         drop(engine);
         assert_eq!(account.used(), 0);
     }
@@ -340,11 +346,17 @@ fn the_end_of_the_objects_of_a_script_does_not_change_its_run() {
 #[test]
 fn only_an_area_of_its_own_can_be_put_aside() {
     let account = Account::new(usize::MAX);
-    let engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(Vec::new()) }).unwrap();
+    let asked = Function::scalars(|_| panic!("a guest that rests asks nothing"));
+    let engine = Opened::new(Setup { memory: Some(account.clone()), ..setup(vec![("ask", asked)]) }).unwrap();
     let guest = engine.guest.as_ref().unwrap();
     let (host, whole) = (guest.host(), account.used());
     let bytes = whole as u32;
     let area = guest.entered().alloc(host, 1 << 20).unwrap();
+    let refused = |host: &Host| host.end.take() == Some(End::Malformed);
+    assert!(host.aside(area, 1 << 20, false).is_none() && refused(host), "outside a rest");
+    host.resting.set(true);
+    guest.entered().write(host, area, 4, |space| space.fill(0)).unwrap();
+    assert!(host.serve(0, (area, 4), (area + 64, 64)).is_none() && refused(host), "a question in a rest");
     assert!(guest.entered().write(host, area, 1 << 20, |space| space.fill(0xa5)).is_some());
     let before = account.used();
     assert_eq!(host.aside(area, 1 << 20, false), Some(true));
@@ -354,12 +366,14 @@ fn only_an_area_of_its_own_can_be_put_aside() {
     // Windows may leave them as they were.
     #[cfg(unix)]
     assert!(guest.entered().write(host, area + (16 << 10), (1 << 20) - (32 << 10), |space| space.iter().all(|byte| *byte == 0)).unwrap());
+    host.resting.set(false);
     assert!(!host.admit(1), "the memory grows while a part of it is away");
+    host.resting.set(true);
     for (start, count, back) in [(area, 1, false), (area + (1 << 19), 1 << 20, false), (area - 1, 2, false), (area + 1, 0, true), (0, 0, false),
         (u32::MAX, 2, false), (bytes, 2 << 20, false), (area + (1 << 20), u32::MAX - area - (1 << 20), false)] {
-        host.end.take();
-        assert_eq!((host.aside(start, count, back), host.end.take()), (None, Some(End::Malformed)), "{count} bytes at {start}");
+        assert!(host.aside(start, count, back).is_none() && refused(host), "{count} bytes at {start}");
     }
+    host.resting.set(false);
     account.limit.store(account.used(), SeqCst);
     assert_eq!(host.aside(area, 0, true), Some(false));
     account.limit.store(usize::MAX, SeqCst);
@@ -480,6 +494,83 @@ fn a_guest_that_never_sees_its_time_pass_is_stopped_from_outside() {
     assert_eq!(engine.run(Call::Source("while true do end"), Duration::from_millis(10), &Cancellation::default()), Ok(Outcome::Terminal(Terminal::Deadline)));
     assert!(started.elapsed() >= MARGIN);
     assert!(engine.guest.is_none());
+}
+
+/// The flag would end the next run, so there is none in this engine.
+#[test]
+fn a_run_that_ends_well_after_its_time_is_the_last_one() {
+    struct Nobody;
+    impl watch::Stop for Nobody { fn stop(&self) {} }
+    const TIME: Duration = Duration::from_millis(300);
+    for late in [false, true] {
+        // The app takes its time for the memory of a long answer, when the guest has already given it.
+        let (answered, patience) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (own, patient) = (answered.clone(), patience.clone());
+        let reserve = move |_| {
+            own.set(true);
+            if patient.get() {
+                let last = Watched::new(Box::new(Nobody), Instant::now() + TIME + MARGIN).unwrap();
+                while !last.late() { std::thread::yield_now(); }
+            }
+            Ok(Box::new(()) as Lease)
+        };
+        let mut engine = Opened::new(Setup { services: Services { reserve: Box::new(reserve), ..Services::default() }, ..setup(Vec::new()) }).unwrap();
+        assert_eq!(run(&mut engine, "function long() return ('x'):rep(200000) end"), Ok(Outcome::Loaded));
+        answered.set(false);
+        patience.set(late);
+        let outcome = engine.run(Call::Handler { name: &units("long"), arguments: &[] }, TIME, &Cancellation::default());
+        assert!(outcome == said(&"x".repeat(200000)) && answered.get());
+        assert_eq!(engine.spent(), late);
+        if !late { assert_eq!(run(&mut engine, "assert(long)"), Ok(Outcome::Loaded)); }
+    }
+}
+
+thread_local! { static GROWS: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) }; }
+/// The account of a guest that does something else when it should only take memory.
+struct Distracted;
+impl MemoryBudget for Distracted {
+    fn try_reserve(&self, _: usize) -> bool {
+        GROWS.with_borrow(|act| if let Some(act) = act { act() });
+        true
+    }
+    fn release(&self, _: usize) {}
+}
+
+/// The app has its state in use while it gives out rows, and no engine may ask for it then.
+#[test]
+fn a_guest_that_asks_while_it_gets_the_rows_ends() {
+    let mut moments = 0;
+    for moment in 0.. {
+        let (state, reading, seen) = (Rc::new(RefCell::new(0)), Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let (used, gives, text) = (state.clone(), reading.clone(), "x".repeat(MIB));
+        let rows = Function::history(HistoryReader::Full, move |_, sink| {
+            let _used = used.borrow();
+            gives.set(true);
+            let mut go = sink.emit(HistoryEvent::Array(8));
+            for _ in 0..8 { go = go && sink.emit(HistoryEvent::Text(&text)); }
+            go = go && sink.emit(HistoryEvent::End);
+            gives.set(false);
+            if go { Ok(HistoryReturn::Written) } else { Err("stopped".into()) }
+        });
+        let other = Function::scalars(move |_| { *state.borrow_mut() += 1; Ok(ScalarReturn::NoValues.into()) });
+        let mut engine = Opened::new(Setup { memory: Some(Arc::new(Distracted)), ..setup(vec![("other", other), ("getFullChatMain", rows)]) }).unwrap();
+        let host = std::ptr::from_ref(engine.guest.as_ref().unwrap().host());
+        let count = seen.clone();
+        GROWS.set(Some(Box::new(move || {
+            if !reading.get() { return; }
+            if count.replace(count.get() + 1) != moment { return; }
+            // The engine is in a run, and the host lives as long as it.
+            let host = unsafe { &*host };
+            host.guest.get().unwrap().write(host, 1024, 4, |space| space.fill(0)).unwrap();
+            assert_eq!(host.serve(0, (1024, 4), (1032, 64)), None);
+        })));
+        let outcome = run(&mut engine, "__fullValues()");
+        GROWS.set(None);
+        if seen.get() <= moment { assert_eq!(outcome, Ok(Outcome::Loaded)); break; }
+        assert_eq!(outcome, Err(Error::Fault("it sent what cannot be read".into())), "{moment}");
+        moments += 1;
+    }
+    assert!(moments > 1, "{moments}");
 }
 
 #[test]

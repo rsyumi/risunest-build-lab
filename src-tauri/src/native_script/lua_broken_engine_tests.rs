@@ -5,19 +5,26 @@ use super::super::lua_edit::{Call as Job, CallOutcome, CallStatus, NestedCall, O
 use super::super::lua_view::Overlay;
 use risunest_lua_engine::{About, AsyncText, Call, Engine, Error, Function, GateArgument, Interaction, InteractionReply, Language, MemoryCount,
     Outcome, Runtime, Scalar, Services, Setup, Terminal, TimerCall, VariableReturn, VariableValue, Wait};
-use std::{sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex}, time::Instant};
+use std::{cell::Cell, sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex}, time::Instant};
 
 /// The functions of the app in the hands of a script.
-struct Hands { functions: Vec<(String, Function)>, services: Services, runs: usize }
+struct Hands { functions: Vec<(String, Function)>, services: Services, runs: usize, spent: Cell<bool> }
 
 /// What a broken engine does in the run of a handler or listener, with the access key it got.
 type Act = dyn Fn(&Hands, &str) -> Result<Outcome, Error> + Send + Sync;
 
-struct Broken { act: Arc<Act>, opened: AtomicUsize }
+struct Broken {
+    act: Arc<Act>, opened: AtomicUsize,
+    /// So many of the first runtimes end with the code they load, which runs well.
+    short: usize,
+}
 
 impl Broken {
     fn new(act: impl Fn(&Hands, &str) -> Result<Outcome, Error> + Send + Sync + 'static) -> &'static Self {
-        Box::leak(Box::new(Self { act: Arc::new(act), opened: AtomicUsize::new(0) }))
+        Self::short(0, act)
+    }
+    fn short(short: usize, act: impl Fn(&Hands, &str) -> Result<Outcome, Error> + Send + Sync + 'static) -> &'static Self {
+        Box::leak(Box::new(Self { act: Arc::new(act), opened: AtomicUsize::new(0), short }))
     }
 }
 
@@ -26,9 +33,9 @@ impl Engine for Broken {
         About { name: "broken", language: Language::Lua54, isolated: true, bytecode: false, memory: MemoryCount::Whole }
     }
     fn open(&self, setup: Setup<'_>) -> Result<Box<dyn Runtime>, Error> {
-        self.opened.fetch_add(1, Ordering::Relaxed);
+        let spent = Cell::new(self.opened.fetch_add(1, Ordering::Relaxed) < self.short);
         let functions = setup.functions.into_iter().map(|(name, function)| (name.to_owned(), function)).collect();
-        Ok(Box::new(Open { act: self.act.clone(), hands: Hands { functions, services: setup.services, runs: 0 } }))
+        Ok(Box::new(Open { act: self.act.clone(), hands: Hands { functions, services: setup.services, runs: 0, spent } }))
     }
     fn check_syntax(&self, _: &[u8]) -> Result<Option<Vec<u8>>, Error> { Ok(None) }
 }
@@ -50,6 +57,7 @@ impl Runtime for Open {
         self.hands.runs += 1;
         (self.act)(&self.hands, &String::from_utf16(key).unwrap())
     }
+    fn spent(&self) -> bool { self.hands.spent.get() }
 }
 
 fn text(value: &str) -> GateArgument { GateArgument::String(value.into()) }
@@ -195,6 +203,27 @@ fn a_broken_engine_ends_its_script_alone_and_the_next_call_gets_a_new_one() {
     assert_eq!(handled(&mut host, "", false, LuaDeadline::Listener, &stopped).0.unwrap().status, CallStatus::Cancelled);
     // A panic of the app's own code ends the request.
     assert_eq!(broken(&mut host, ending(|_| Err(Error::Panic)), false).0.unwrap_err().reason, PANICKED);
+}
+
+#[test]
+fn a_call_gets_a_new_engine_when_the_last_one_ended_after_a_good_run() {
+    let number = |outcome: Result<CallOutcome, EditFailure>| match outcome.unwrap() {
+        CallOutcome { value: Value::Number(number), status: CallStatus::Returned, .. } => number,
+        other => panic!("{:?}", other.status),
+    };
+    let engine = ending(|hands| { hands.spent.set(true); Ok(Outcome::Handler(Scalar::Number(7.0))) });
+    let mut host = host();
+    assert_eq!(number(broken(&mut host, engine, false).0), 7.0);
+    assert!(!host.cached());
+    assert_eq!((number(broken(&mut host, engine, false).0), engine.opened.load(Ordering::Relaxed)), (1.0, 2));
+    // The same after the code of the card has loaded. An engine that always ends there cannot run the card.
+    let act = |hands: &Hands, _: &str| Ok(Outcome::Handler(Scalar::Number(hands.runs as f64)));
+    let engine = Broken::short(1, act);
+    assert_eq!((number(broken(&mut host, engine, false).0), engine.opened.load(Ordering::Relaxed), host.cached()), (1.0, 2, true));
+    let engine = Broken::short(usize::MAX, act);
+    let status = broken(&mut super::host(), engine, false).0.unwrap().status;
+    assert_eq!(status, CallStatus::InitFailed("the Lua engine crashed while it ran the script".into()));
+    assert_eq!(engine.opened.load(Ordering::Relaxed), 2);
 }
 
 #[test]

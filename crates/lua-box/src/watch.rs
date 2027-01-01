@@ -76,6 +76,13 @@ impl Watched {
 
     /// Whether the flag has been set.
     pub(super) fn late(&self) -> bool { watch().entries.iter().any(|entry| entry.id == self.id && entry.late) }
+
+    /// Ends the watch, and says whether it has set the flag. It cannot do so any more afterwards.
+    pub(super) fn end(self) -> bool {
+        let mut watch = watch();
+        let at = watch.entries.iter().position(|entry| entry.id == self.id);
+        at.is_some_and(|at| watch.entries.swap_remove(at).late)
+    }
 }
 
 impl Drop for Watched {

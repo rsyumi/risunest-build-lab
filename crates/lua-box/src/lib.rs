@@ -24,8 +24,9 @@ const CHECK: usize = 256 << 20;
 /// An engine rests after it took more memory than this, and than it held before. The second keeps the work for it in
 /// proportion, as the collector of Lua does.
 const REST: usize = 4 << 20;
-/// The time for a rest. A script can have code for the end of its objects, which runs then.
-const RESTING: Duration = Duration::from_secs(5);
+/// The time for a rest, before the app gets the answer of the run. A script can have code for the end of its objects, which
+/// runs then.
+const RESTING: Duration = Duration::from_secs(1);
 
 struct Boxed;
 
@@ -101,7 +102,7 @@ fn reason(guest: &Guest) -> Stopped {
 fn ask<'t, T>(guest: &Guest, time: Duration, cancellation: &Cancellation, operation: u32, write: impl Fn(&mut Writer<'t, '_>),
     read: impl FnOnce(&mut Reader<'_>) -> Read<T>) -> Result<T, Stopped> {
     let done = answer(guest, time, cancellation, operation, write, read);
-    guest.host().run.take();
+    if guest.host().run.take().is_some_and(|run| run.watched.end()) { guest.host().late.set(true); }
     done
 }
 
@@ -154,16 +155,17 @@ impl Opened {
 impl Opened {
     /// Gives back what the last run has left free, if that may be much. What goes wrong here ends the engine, and does not
     /// change what came of the run.
-    fn rested(&mut self, guest: Guest) -> Option<Guest> {
+    fn rested(&mut self, guest: Guest, cancellation: &Cancellation) -> Option<Guest> {
         let host = guest.host();
         if host.held() > self.held + REST.max(self.held) {
-            ask(&guest, RESTING, &Cancellation::default(), operation::COLLECT, |out| wire::put_duration(out, RESTING), |_| Ok(())).ok()?;
+            let begun = Instant::now();
+            ask(&guest, RESTING, cancellation, operation::COLLECT, |out| wire::put_duration(out, RESTING), |_| Ok(())).ok()?;
             host.resting.set(true);
-            ask(&guest, RESTING, &Cancellation::default(), operation::REST, |_| (), |_| Ok(())).ok()?;
+            ask(&guest, RESTING.saturating_sub(begun.elapsed()), cancellation, operation::REST, |_| (), |_| Ok(())).ok()?;
             host.resting.set(false);
             self.held = host.held();
         }
-        Some(guest)
+        Some(guest).filter(|guest| !guest.host().late.get())
     }
 }
 
@@ -180,7 +182,9 @@ impl Runtime for Opened {
             Err(Stopped::Label(label)) => Ok(Outcome::Stopped(label)),
             Err(Stopped::Error(error)) => Err(error),
         };
-        if outcome.as_ref().is_ok_and(Outcome::reusable) { self.guest = self.rested(guest); }
+        if outcome.as_ref().is_ok_and(Outcome::reusable) { self.guest = self.rested(guest, cancellation); }
         outcome
     }
+
+    fn spent(&self) -> bool { self.guest.is_none() }
 }

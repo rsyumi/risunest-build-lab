@@ -97,6 +97,27 @@ pub fn an_interaction_can_throw_or_refuse_after_it_read_its_arguments(engine: &d
     "#), Outcome::Handler(text("userdata:no prompt,offline,답,nil")));
 }
 
+// Without an open call it goes on at once. With one the app may look for the answer first, though it has started no timer.
+pub fn a_script_gives_way_while_a_call_is_open(engine: &dyn Engine) {
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    let services = Services { wait: Box::new(move |wanted| {
+        assert!(matches!(wanted, Wait::Interaction(Some(_))), "{wanted:?}");
+        if count.replace(count.get() + 1) < 2 { InteractionReply::Timer } else { InteractionReply::Boolean(1, true) }
+    }), ..Services::default() };
+    let confirm = Function::interaction(false, 1, false, |_| true, |_, _| Interaction::Pending(1));
+    let answer = Script::with(engine, vec![("confirm", confirm)], With { services, ..With::default() }).run("
+        function run()
+            coroutine.yield()
+            local answer
+            confirm('key'):next(function(value) answer = value end)
+            while answer == nil do coroutine.yield() end
+            return answer
+        end
+    ");
+    assert_eq!((answer, asked.get()), (done(), 3));
+}
+
 // The app forgets what a run asked when that run is over.
 pub fn a_source_ends_with_the_answers_to_the_calls_it_left_open(engine: &dyn Engine) {
     let run = |source: &str| {

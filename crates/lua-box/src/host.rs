@@ -60,9 +60,13 @@ pub(super) struct Host {
     waiting: RefCell<Option<Waiting>>,
     /// How many promises of the app are not settled.
     open: Cell<usize>,
-    /// The guest gets no more memory, since it puts aside what it has free.
+    /// The guest works where the app may have its state in use, and no engine asks anything.
+    quiet: Cell<bool>,
+    /// The guest puts aside what it has free. It gets no more memory and asks nothing meanwhile.
     pub(super) resting: Cell<bool>,
     away: RefCell<Vec<Area>>,
+    /// The stop flag was set for a run that had come to its end by then. It would end the next one.
+    pub(super) late: Cell<bool>,
     /// The clock stands still, as for a guest that never looks at it.
     #[cfg(test)]
     pub(super) still: Cell<bool>,
@@ -86,7 +90,7 @@ impl Host {
     pub(super) fn new(functions: Vec<Function>, services: Services, limits: ValueLimits, memory: Option<Arc<dyn MemoryBudget>>) -> Self {
         Self { guest: Cell::new(None), lent: Cell::new(false), run: RefCell::new(None), end: RefCell::new(None), functions, services, limits, memory,
             refused: Cell::new(false), timers: Cell::new(None), waiting: RefCell::new(None), open: Cell::new(0),
-            resting: Cell::new(false), away: RefCell::new(Vec::new()),
+            quiet: Cell::new(false), resting: Cell::new(false), away: RefCell::new(Vec::new()), late: Cell::new(false),
             #[cfg(test)]
             still: Cell::new(false) }
     }
@@ -115,7 +119,8 @@ impl Host {
     fn release(&self, bytes: usize) { if let Some(memory) = self.memory.as_ref().filter(|_| bytes > 0) { memory.release(bytes); } }
 
     /// Gives an area that the guest does not use back to the system and its bytes back to the account, or the other way
-    /// around. `Some(false)` when nothing happened, and `None` to end the guest.
+    /// around. `Some(false)` when nothing happened, and `None` to end the guest. A guest gives areas only while it rests, and
+    /// one that writes to them again without asking for them has more than the account knows.
     pub(super) fn aside(&self, start: u32, count: u32, back: bool) -> Option<bool> {
         let mut away = self.away.borrow_mut();
         if back {
@@ -124,7 +129,7 @@ impl Host {
             away.swap_remove(at);
             return Some(true);
         }
-        let end = start.checked_add(count).filter(|end| *end > start && away.len() < AREAS && away.iter().all(|area| *end <= area.start || area.end <= start));
+        let end = start.checked_add(count).filter(|end| self.resting.get() && *end > start && away.len() < AREAS && away.iter().all(|area| *end <= area.start || area.end <= start));
         let (Some(end), Some(guest)) = (end, self.guest.get()) else { return self.malformed() };
         let Some(bytes) = guest.discard(self, start, count) else { return self.malformed() };
         if bytes == 0 { return Some(false); }
@@ -209,7 +214,16 @@ impl Host {
         }
     }
 
+    /// Lets the guest work on what comes from a function of the app that is not done.
+    fn quietly<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.quiet.set(true);
+        let value = work();
+        self.quiet.set(false);
+        value
+    }
+
     fn answer(&self, id: u32, message: (u32, u32), out: (u32, u32)) -> Option<u32> {
+        if self.quiet.get() || self.resting.get() { return self.malformed(); }
         let mut leases = Vec::new();
         // A refusal of memory is an answer of its own. What is wrong ends the guest.
         macro_rules! read {
@@ -313,7 +327,8 @@ impl Host {
         let Ok((interaction, left)) = self.read(message, &mut Vec::new(), wire::wait) else { return self.malformed() };
         // No wait is longer than the timers that the app started, or waits for an answer that is not to come.
         let due = left.map(|left| {
-            let timers = self.timers.get()?;
+            // A script that gives way while a call is open has a timer of its own, which is due now.
+            let timers = self.timers.get().or_else(|| interaction.then(Instant::now))?;
             Some(Instant::now().checked_add(left).map_or(timers, |due| due.min(timers)))
         });
         let wait = match (interaction, due) {
@@ -342,14 +357,14 @@ impl Rows<'_> {
 
     /// Gets space for a piece.
     fn space(&mut self, room: u32) -> bool {
-        let start = self.host.guest.get().and_then(|guest| self.host.ended(guest.alloc(self.host, room)));
+        let start = self.host.guest.get().and_then(|guest| self.host.ended(self.host.quietly(|| guest.alloc(self.host, room))));
         self.full = start == Some(0);
         match start.filter(|start| *start != 0) { Some(start) => { (self.start, self.room, self.used) = (start, room, 0); true } None => self.stop() }
     }
 
     fn flush(&mut self) -> bool {
         if self.stopped || self.used == 0 { return !self.stopped; }
-        let answer = self.play(operation::ROWS, self.used);
+        let answer = self.host.quietly(|| self.play(operation::ROWS, self.used));
         (self.room, self.used) = (0, 0);
         answer || self.stop()
     }

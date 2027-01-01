@@ -1,6 +1,7 @@
 /* The memory of an engine. It grows inside reserved addresses, and moves to a larger reservation when they are full.
    The generated code reads the address again wherever the memory may have grown: keep-address.mjs sees to that.
-   Nothing here ends the process: what the host or the system refuses is an allocation that fails inside the engine. */
+   What the host or the system refuses here is an allocation that fails inside the engine. Only the table of functions,
+   about 20 KB at the start of an engine, comes from the runtime of wasm2c, which ends the process without it. */
 #include "wasm-rt.h"
 #include "memory.h"
 #include <string.h>
@@ -75,6 +76,7 @@ void wasm_rt_allocate_memory(wasm_rt_memory_t* memory, uint64_t pages, uint64_t 
   memory->size = bytes;
 }
 
+/* Both the old and the new memory are there while it moves. The account has the new one only. */
 static bool grow(wasm_rt_memory_t* memory, size_t old, size_t bytes) {
   if (stays(old, bytes)) return commit(memory->data + old, bytes - old);
   uint8_t* data = block(bytes);

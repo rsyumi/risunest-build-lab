@@ -43,7 +43,8 @@ impl Trap {
 /// An instance of the guest and what it calls. It stays on its thread.
 pub(super) struct Guest {
     raw: NonNull<ffi::LuaBox>,
-    host: Box<Host>,
+    /// From a box. The instance calls the host back through this pointer, so nothing else may own it.
+    host: *mut Host,
 }
 
 /// The instance as its host functions see it, which run while the guest stands in a call.
@@ -57,18 +58,22 @@ impl Drop for Lent<'_> { fn drop(&mut self) { self.0.set(false); } }
 impl Guest {
     /// An instance before its first instruction, or `None` without memory for it.
     pub(super) fn new(host: Host) -> Option<Self> {
-        let host = Box::new(host);
-        // The box keeps its address as long as the instance lives, and nothing takes it mutably.
-        let raw = NonNull::new(unsafe { ffi::lua_box_new((&raw const *host).cast()) })?;
-        host.guest.set(Some(Entered(raw)));
-        Some(Self { raw, host })
+        let host = Box::into_raw(Box::new(host));
+        let Some(raw) = NonNull::new(unsafe { ffi::lua_box_new(host.cast()) }) else {
+            drop(unsafe { Box::from_raw(host) });
+            return None;
+        };
+        let guest = Self { raw, host };
+        guest.host().guest.set(Some(Entered(raw)));
+        Some(guest)
     }
 
-    pub(super) fn host(&self) -> &Host { &self.host }
+    // It lives as long as this, and nobody takes it mutably before the end.
+    pub(super) fn host(&self) -> &Host { unsafe { &*self.host } }
     pub(super) fn entered(&self) -> Entered { Entered(self.raw) }
 
     /// Gives the guest its memory and runs its constructors.
-    pub(super) fn start(&self) -> Result<(), Trap> { self.entered().enter(&self.host, |raw| unsafe { ffi::lua_box_start(raw) }) }
+    pub(super) fn start(&self) -> Result<(), Trap> { self.entered().enter(self.host(), |raw| unsafe { ffi::lua_box_start(raw) }) }
 
     /// What ends this instance from another thread. It must not outlive the instance.
     pub(super) fn flag(&self) -> Box<dyn Stop> { Box::new(Flag(self.raw)) }
@@ -84,9 +89,10 @@ impl Guest {
 impl Drop for Guest {
     fn drop(&mut self) {
         // The watch has the address of the instance until its run ends.
-        self.host.run.take();
+        self.host().run.take();
         // The host is still there and takes the memory back.
         unsafe { ffi::lua_box_close(self.raw.as_ptr()) }
+        drop(unsafe { Box::from_raw(self.host) });
     }
 }
 
