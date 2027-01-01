@@ -131,11 +131,14 @@ const checks = [
         await s.app.reload()
         await done()
         await s.ready()
-        await s.openCharacter('long', 'RELOADED')
+        // Without the native route the reply ends with its page.
+        const native = s.route === 'native'
+        await s.openCharacter('long', native ? 'RELOADED' : 'Question sixteen.')
         s.provider.release()
-        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + (native ? 2 : 1)
+            && (!native || last(value).data.trim().endsWith('end.')), native ? 'the whole reply' : 'the question')
         unchanged(message, before)
-        await s.shown('RELOADED')
+        if (native) await s.shown('RELOADED')
         await s.idle()
         return {}
     }],

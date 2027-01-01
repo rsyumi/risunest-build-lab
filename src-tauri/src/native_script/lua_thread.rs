@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn invalid_engine_configuration_is_still_a_host_failure() {
         let mut config = config();
-        config.limits.instructions_per_slice = 0;
+        config.limits.source_bytes = 0;
         let thread = LuaThread::spawn(config).unwrap();
         let job = job("function onStart(id) end", LuaDeadline::Listener, &budget());
         let error = response_once(thread.submit(job).ok().unwrap()).expect_err("invalid host limits");
