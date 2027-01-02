@@ -304,7 +304,7 @@ export class Run {
     async send({ question, token, label, parts, delayMs, shown }) {
         const { s, app } = this, before = s.provider.requests.length, wrong = []
         s.plans.push({ parts, delayMs })
-        if (this.options.trace) await app.evaluate('__calls.length = 0')
+        if (this.options.trace) await app.evaluate('__calls.splice(0, __calls.length, ...__calls.filter(call => call[2] === undefined))')
         await app.evaluate((scene, value) => __scene.begin(scene, value), 'send', { question, token, label, shown })
         const request = await until(() => s.main().find(({ text }) => text.includes(token)), 'the request', 180_000)
         await until(() => request.finished, 'the end of the answer', 120_000)
@@ -403,6 +403,7 @@ export class Run {
         } catch (error) {
             result.error = told(error).split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
             await app.screenshot('error').catch(() => {})
+            if (this.options.trace) result.calls = await app.evaluate('__calls').catch(() => undefined)
         }
         this.done = true
         await this.sampling?.catch(error => { result.error ??= `memory: ${error.message}` })

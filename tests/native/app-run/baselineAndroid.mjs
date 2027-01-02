@@ -72,6 +72,7 @@ function traceBridge() {
     const answered = value => {
         if (!value || typeof value !== 'object') return typeof value
         if (value.step) return value.step.value?.kind ?? value.step.kind
+        if (value.reason) return `${value.kind} ${value.reason}`
         return value.declined ?? value.failed ?? value.liveReply?.sequence ?? value.state?.kind ?? value.kind ?? value.phase ?? (value.append === undefined ? undefined : `text ${value.sequence} ${value.append.length}${value.closed ? ' closed' : ''}`)
             ?? Object.keys(value).slice(0, 4).join(',')
     }

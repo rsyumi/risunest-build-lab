@@ -35997,14 +35997,14 @@
     {
       "path": "tests/native/app-run/baselineAndroid.mjs",
       "mode": "100644",
-      "bytes": 12735,
-      "sha256": "0635937f02f39ca9509a81b05d190d4a96d28014bd26dd3f5ccc3fbc5f36dced"
+      "bytes": 12800,
+      "sha256": "44efe9f4141659a47179b669417a03c5a2aff553de763279b62ba164d8e9b8e2"
     },
     {
       "path": "tests/native/app-run/baselineMeasure.mjs",
       "mode": "100644",
-      "bytes": 37571,
-      "sha256": "515bf5700aa9e733548a85ea6037db3768f2a32aeda1e1d5578496fd4bac84d4"
+      "bytes": 37740,
+      "sha256": "7945006ab523c887673a82566f1703ccd63a9b9901bd91ecc008a30267ecb210"
     },
     {
       "path": "tests/native/app-run/baselineScenes.mjs",
