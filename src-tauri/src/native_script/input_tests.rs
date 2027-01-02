@@ -628,12 +628,12 @@ fn writing_card() -> (tempfile::TempDir, PersistentStore) {
         chat["scriptstate"] = json!({ "$mine": "1", "$same": "old", "$theirs": "old" });
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
             {"type": "v2SetAuthorNote", "value": "Script note.", "valueType": "value", "indent": 0},
+            {"type": "v2SetVar", "operator": "=", "var": "same", "value": "aside", "valueType": "value", "indent": 0},
+            {"type": "v2SetVar", "operator": "=", "var": "same", "value": "old", "valueType": "value", "indent": 0},
         ])), stored_trigger(json!([
             {"type": "triggerlua", "code": r#"
                 function onInput(id)
                     setChatVar(id, 'mine', getChatVar(id, 'mine') .. '+')
-                    setChatVar(id, 'same', 'aside')
-                    setChatVar(id, 'same', 'old')
                     setDescription(id, 'Script description')
                     upsertLocalLoreBook(id, 'script', 'Script lore.', {})
                 end
@@ -801,14 +801,18 @@ fn a_text_an_input_script_changed_goes_on_beside_another_commit() {
 
 #[test]
 fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
-    let (_directory, mut store) = fixture();
+    let (directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
         unit_mutations: Some(vec![lww::UnitMutation::Set {
             key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko"),
         }]), ..Default::default() }).unwrap();
-    let revision = store.revision().unwrap();
     assert_eq!(run(&mut store, &moved).unwrap(), InputReply::Stale { reason: "revision".into(), lua: Default::default() });
+    // Without a script, a stage that another commit overtook can simply run again.
+    let overtaken = request(&store, "late{{random::!::!}}");
+    let reply = run_during(&mut store, &overtaken, elsewhere(&directory, written(vec![set(&["root", "language"], json!("en"))])));
+    assert_eq!(reply, InputReply::Stale { reason: "revision".into(), lua: Default::default() });
+    let revision = store.revision().unwrap();
 
     let mut replaced = request(&store, "late");
     replaced.library_identity = "another-library".into();
