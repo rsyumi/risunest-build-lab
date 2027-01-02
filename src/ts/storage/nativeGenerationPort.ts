@@ -99,6 +99,14 @@ export class NativeGenerationUnknownTicketError extends Error {
     }
 }
 
+const lostProofs: unknown[] = ['proof-unavailable', 'receipt-integrity', 'effect-receipt-integrity'].map(code => `native-generation:${code}`)
+
+/** Whether native refused a proof because the library does not prove what the ticket recorded. */
+export function isLostNativeGenerationProof(error: unknown): boolean {
+    return error !== null && typeof error === 'object'
+        && 'code' in error && error.code === 'validation' && 'message' in error && lostProofs.includes(error.message)
+}
+
 export interface NativeGenerationPort {
     /** `native_generation_active`: Running or unresolved tickets of the active library. */
     active(): Promise<readonly NativeGenerationRouteStatus[]>

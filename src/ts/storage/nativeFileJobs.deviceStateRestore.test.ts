@@ -19,13 +19,12 @@ import { runNativeArchiveRestore, NativeFileJobActivationCommittedError, type Na
 import { createStoreStub } from './persistentDataStore.testSupport'
 import { initializeDeviceMarkers, installDeviceMarkers, getDeviceMarkers } from './deviceMarkers'
 import { reloadDeviceSettings, getDeviceSettings, updateDeviceSettings } from './deviceSettings'
-import { commitLuaSettings, getLuaSettings } from './luaSettings'
 import { getAppUpdateSettings, reloadAppUpdateSettings, updateAppUpdateSettings,
     subscribeAppUpdateSettings } from '../update/settings'
 
 afterEach(() => { installDeviceMarkers(null); vi.clearAllMocks() })
 
-it.each([false,true])('adopts empty device settings but keeps the Lua settings of this device, with a body failure: %s', async (bodyFailure) => {
+it.each([false,true])('adopts empty device settings before body completion and retains committed outcome on body failure (%s)', async (bodyFailure) => {
     const durable = new Map<string, unknown>()
     const markers = await initializeDeviceMarkers({
         get: async key => durable.get(key) ?? null,
@@ -36,8 +35,7 @@ it.each([false,true])('adopts empty device settings but keeps the Lua settings o
     reloadAppUpdateSettings()
     reloadDeviceSettings()
     updateAppUpdateSettings({ autoUpdateCheck: false, skippedVersion: '2.3.4' })
-    updateDeviceSettings({ nativeFileLogEnabled: false, performanceProfile: 'low-spec' })
-    await commitLuaSettings({ memoryLimitMiB: 2048 })
+    updateDeviceSettings({ nativeFileLogEnabled: false, performanceProfile: 'low-spec', luaMemoryLimitMiB: 2048 })
     expect(getAppUpdateSettings().autoUpdateCheck).toBe(false)
     const updates = vi.fn()
     const unsubscribe = subscribeAppUpdateSettings(updates)
@@ -48,8 +46,7 @@ it.each([false,true])('adopts empty device settings but keeps the Lua settings o
         expect(markers.getItem('risuNestUpdateSettings')).toBeNull()
         expect(markers.getItem('risuNestDeviceSettings')).toBeNull()
         expect(getAppUpdateSettings()).toMatchObject({ autoUpdateCheck: true, skippedVersion: '' })
-        expect(getDeviceSettings()).toMatchObject({ nativeFileLogEnabled: true, performanceProfile: 'normal' })
-        expect(getLuaSettings().memoryLimitMiB).toBe(2048)
+        expect(getDeviceSettings()).toMatchObject({ nativeFileLogEnabled: true, performanceProfile: 'normal', luaMemoryLimitMiB: 0 })
     }
     const result = { revision: 4, sourceBytes: 128, sourceFingerprintKind: 'portable-catalog-sha256' as const, sourceSha256: 'a'.repeat(64),
         characterCount: 0, presetCount: 0, warningCodes: [] }
@@ -97,8 +94,7 @@ it.each([false,true])('adopts empty device settings but keeps the Lua settings o
                     expect(fenced).toBe(true)
                     expect(durable.has('risuNestUpdateSettings')).toBe(true)
                     expect(durable.has('risuNestDeviceSettings')).toBe(true)
-                    durable.delete('risuNestUpdateSettings')
-                    durable.delete('risuNestDeviceSettings')
+                    durable.clear()
                     // The native section is empty, while both renderer caches still hold prior values.
                     expect(markers.getItem('risuNestUpdateSettings')).not.toBeNull()
                     expect(getAppUpdateSettings().skippedVersion).toBe('2.3.4')
@@ -118,7 +114,7 @@ it.each([false,true])('adopts empty device settings but keeps the Lua settings o
         expect(events).toEqual(bodyFailure ? ['activate','ack','projection','release'] : ['activate', 'ack', 'projection', 'release', 'forget'])
         expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ autoUpdateCheck: true, skippedVersion: '' }))
         expect(invoke).toHaveBeenCalledWith('native_log_set_file_enabled', { enabled: true })
-        expect(invoke).toHaveBeenCalledWith('native_lua_memory', { limitMiB: 2048 })
+        expect(invoke).toHaveBeenCalledWith('native_lua_memory', { limitMiB: 0 })
         expect(effects.hub).toHaveBeenCalledExactlyOnceWith(markers)
     } finally { unsubscribe() }
 })

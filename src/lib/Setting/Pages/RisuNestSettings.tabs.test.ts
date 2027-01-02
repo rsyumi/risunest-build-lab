@@ -24,7 +24,6 @@ vi.mock('../RisuNest/RisuNestSettingRows.svelte', async () => {
 })
 vi.mock('./RisuNestStartupExclusions.svelte', child('startup-exclusions'))
 vi.mock('./RisuNestPerformanceSettings.svelte', child('performance'))
-vi.mock('./RisuNestLuaSettings.svelte', child('lua'))
 vi.mock('./RisuNestUpdateSettings.svelte', child('update'))
 vi.mock('./RisuNestAppImage.svelte', child('app-image'))
 vi.mock('./RisuNestIOSPlatform.svelte', child('ios-platform'))
@@ -107,7 +106,7 @@ describe('RisuNest settings tabs', () => {
         render(shape)
         expect(selectedTab()).toBe('settings')
         expect(panelChildren()).toEqual([
-            'startup-exclusions', 'performance', ...(shape.runtime === 'tauri' ? ['lua'] : []), 'rows:ui', 'rows:streaming', ...native,
+            'startup-exclusions', 'performance', 'rows:ui', 'rows:streaming', ...native,
         ])
     })
 

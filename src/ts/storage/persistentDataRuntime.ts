@@ -20,7 +20,7 @@ import {
 } from './nativeGenerationGuard'
 import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
-import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
+import { isLostNativeGenerationProof, NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { createNativeReceiveDriver, invalidateReceiveGaps, isJournalChange, isLastingConflict, prepareStoredReceive, receiveFailure, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
@@ -1644,6 +1644,8 @@ export function createPersistentDataRuntime(
         // Held edits that cannot be placed, a lost pin or another library stay so on every retry.
         const error = nativeRecoveries.get(id)?.error
         if (isLastingConflict(error)) return 'abandon'
+        // The library does not change what it proves of a settled send. Only its stored rows can tell then.
+        if (settledNativeStatus(status) && !status.rerollPending && isLostNativeGenerationProof(error)) return 'abandon'
         if (!(error instanceof NativeGenerationAdoptionError) || error.reason === 'fenced') return 'transient'
         if (status.rerollPending && error.reason === 'proof-mismatch') return 'transient'
         // A failed proof projection behind a receive cannot be replaced by a refresh without its affected keys.
