@@ -16749,8 +16749,8 @@
     {
       "path": "src-tauri/src/native_generation/store_tests.rs",
       "mode": "100644",
-      "bytes": 663059,
-      "sha256": "36afaed7b660a629e5c57feda6f4e5280bb7074e3f7b777936ef0531ce7cfaa8"
+      "bytes": 676993,
+      "sha256": "0b09b8964fd40ffd07d569a05bd45fde32031d9a44ba4b3d71998b22388a1719"
     },
     {
       "path": "src-tauri/src/native_generation/stream_length_tests.rs",
@@ -17727,8 +17727,8 @@
     {
       "path": "src-tauri/src/persistent_store/generation.rs",
       "mode": "100644",
-      "bytes": 299628,
-      "sha256": "b6b973db15a870e92140e8a40649528f1e092c32243b7685152442d4aea997f8"
+      "bytes": 302419,
+      "sha256": "9e2ec07a04d3541b755050579deecaa52ebbc55973f6651898cf972066da3fcf"
     },
     {
       "path": "src-tauri/src/persistent_store/generation/follow.rs",
@@ -17787,8 +17787,8 @@
     {
       "path": "src-tauri/src/persistent_store/generation/reroll.rs",
       "mode": "100644",
-      "bytes": 18560,
-      "sha256": "65b46fe022ebc4089ead2b420d8956cfaa2271af22d3a798b006e6abb448ce90"
+      "bytes": 18968,
+      "sha256": "24a171d64aa5dba978df54c636b72563279189a7effacbe8c543c22c86eda7c0"
     },
     {
       "path": "src-tauri/src/persistent_store/generation/unresolved.rs",
@@ -17847,8 +17847,8 @@
     {
       "path": "src-tauri/src/persistent_store/lww.rs",
       "mode": "100644",
-      "bytes": 257316,
-      "sha256": "6d3bbce68d02fc321885ef85f9dc4170e07dac19b3bd566906177ff51338a815"
+      "bytes": 257544,
+      "sha256": "95c5e47f6ecd6eaff392c4692d690270e8d80bf02a0248f7fb2481059702ff8d"
     },
     {
       "path": "src-tauri/src/persistent_store/lww_binding_stage.rs",
@@ -30417,8 +30417,8 @@
     {
       "path": "src/ts/storage/nativeGenerationPort.ts",
       "mode": "100644",
-      "bytes": 6436,
-      "sha256": "5df6662741f25a484124eb73bb68c3a9f687bfa92c5badb37cdd9d905bb9da24"
+      "bytes": 6925,
+      "sha256": "df41ea7fc5b8dfe893f3b548e93106864899bfbbb58cc80fcb4b23cb741fa09b"
     },
     {
       "path": "src/ts/storage/nativeInput.test.ts",
@@ -30735,8 +30735,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 341135,
-      "sha256": "908e542c63671b48d219c785395160cbd4ab7a99da20dd25946653f10c67b54f"
+      "bytes": 342869,
+      "sha256": "66c0c7f2e389d2792808dd79494b45cbe7f8f47c8acc6660fd9834cebe14514a"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
@@ -30759,8 +30759,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 243036,
-      "sha256": "0a46a5e12efb3daab95c7a144b6a2b4615ab83d3e19ed058c58d099db7d4409a"
+      "bytes": 243295,
+      "sha256": "9fc598603c9061fbf575b76f7162628e12f6dbc0d883d6a91e5a59f8108e3b0a"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",

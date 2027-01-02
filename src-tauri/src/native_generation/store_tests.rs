@@ -4391,7 +4391,7 @@ fn first_renderer_open_of_a_process_resets_only_a_journal_that_does_not_decode()
 }
 
 // Of the attempts an earlier process left, the first renderer open drops only one that can no longer resolve: of this
-// library and binding, without an intent or a receipt, and an Effect attempt or a HistoryIds attempt whose target
+// library, without an intent or a receipt, and an Effect attempt or a HistoryIds attempt whose target
 // changed or no longer reads. Every other attempt stays, byte for byte, with normal recovery.
 #[test]
 fn the_first_renderer_open_drops_only_an_attempt_that_can_no_longer_resolve() {
@@ -4460,7 +4460,7 @@ fn the_first_renderer_open_drops_only_an_attempt_that_can_no_longer_resolve() {
             dropped.push(case);
         }
     }
-    assert_eq!(dropped, ["changed-history-ids", "gone-history-ids"]);
+    assert_eq!(dropped, ["changed-history-ids", "gone-history-ids", "other-binding"]);
 }
 
 // A record whose drop fails stays as it was, and the next one is still dropped.
@@ -5929,6 +5929,200 @@ fn the_settle_after_a_stop_keeps_what_another_writer_changed_and_the_late_entry(
             assert_eq!(graph_names(&chat).concat(), if second { extended } else { alone }, "{row}");
             assert_eq!(chat["scriptstate"].get("$other").is_some(), other, "{row}");
             assert_eq!(chat["toolCalls"].get("write_b").is_some(), second, "{row}");
+        }
+    }
+}
+
+// The start of a release that does not know the journal: it replays the open intents, then forgets every receipt of an
+// ordinary commit that nothing it knows names.
+fn start_without_the_journal(store: PersistentStore, root: &Path) -> PersistentStore {
+    let journal = journal_body(&store).unwrap();
+    drop(store);
+    let mut store = PersistentStore::open(root).unwrap();
+    store.lww_recover_intents().unwrap();
+    write_body(&store, &journal);
+    let named = store.device_store().unwrap().connection().prepare("SELECT request_id FROM lww_intents UNION SELECT version FROM lww_outbox
+        UNION SELECT request_id FROM lww_receive_rows UNION SELECT request_id FROM lww_receive WHERE finished=0
+        UNION SELECT substr(hash,7) FROM external_lww_objects WHERE substr(hash,1,6)='stage/'").unwrap()
+        .query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert!(store.connection.execute("DELETE FROM lww_requests WHERE activated_generation IS NULL
+        AND request_id NOT IN (SELECT version FROM lww_outbox) AND request_id NOT IN (SELECT request_id FROM lww_receive_rows)
+        AND request_id NOT IN (SELECT request_id FROM lww_binding_switch_requests)
+        AND request_id NOT IN (SELECT value FROM json_each(?1))", [serde_json::to_string(&named).unwrap()]).unwrap() > 0);
+    store
+}
+
+// A process that was killed between the reservation of a commit and its note in the journal.
+fn cut_after_intent<T>(store: &mut PersistentStore, commit: impl FnOnce(&mut PersistentStore) -> T) {
+    lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
+    assert!(catch_unwind(AssertUnwindSafe(|| { commit(store); })).is_err());
+}
+
+// A send cut at each of its writes. The next start of this build stores what was saved once, in its place, proves the end to
+// the page and frees the conversation, also when a release that does not know the journal started in between and went on there.
+#[tokio::test]
+async fn a_cut_send_ends_the_same_after_a_release_that_forgot_its_receipts() {
+    use crate::native_generation::{commands, preparation_effects::PreparedMessages};
+    use crate::persistent_store::commands::{open_renderer_persistent_store, with_store_mut, PersistentStoreState};
+    use tauri::Manager;
+    let (mut ended, mut expected) = (Vec::new(), Vec::new());
+    for kind in ["saved", "saved-continue", "listener", "reply", "unreserved-reply", "continue", "unreserved-continue", "listener-unnoted",
+        "continue-rewritten", "first-choice", "later-choices", "reroll"] {
+        for (older, later) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{kind}, older release {older}, later exchange {later}");
+            let streams = !kind.ends_with("-choices") && kind != "first-choice";
+            let continued = kind.contains("continue");
+            let configuration = match kind {
+                "reroll" => json!({"root":{"useStreaming":true},
+                    "messages":[{"role":"user","chatId":"anchor","data":"Question."}],
+                    "conversation":{"rerollRecovery":{"phase":"generating","attemptId":"synthetic-reroll","startIndex":1,"anchorId":"anchor",
+                        "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,"outputs":{}}}}),
+                _ if continued => json!({"root":{"useStreaming":true}, "messages":[{"role":"user","data":"Question."},
+                    {"role":"char","data":"The","chatId":"reply"}]}),
+                _ => json!({"root":{"useStreaming":streams}, "messages":[{"role":"user","data":"Question."}]}),
+            };
+            let (directory, mut store, mut intents) = owned_fixture_with(1, &configuration);
+            if continued { intents[0].mode = SendMode::Continue { used_continue_tokens: 0 }; }
+            let owner = if kind == "reroll" { issued_reroll(&mut store, &intents[0]) } else { issued(&mut store, &intents[0]).0 };
+            let lifecycle = execution(&store, &owner.ticket).lifecycle_id;
+            let info = partial_output("").info;
+            let reply = |sequence| checkpoint(sequence, "The whole reply.");
+            if streams {
+                let (snapshot, _) = store.generation_live_response_snapshot(&owner, None).unwrap().unwrap();
+                let seen = variables_from_snapshot(&snapshot, &["seen"]);
+                if kind == "listener" {
+                    store.generation_commit_listener(&owner, &seen, None, &tool_output_info().tool_calls, &[]).unwrap();
+                }
+                let offered = matches!(kind, "reply" | "unreserved-reply" | "continue" | "unreserved-continue");
+                let saved = if offered { "The whole" } else { "The whole reply." };
+                assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial_output(saved), None).unwrap(), "{case}");
+                match kind {
+                    _ if offered => cut_after_intent(&mut store, |store| store.generation_offer_stream_output(&owner, &reply(1),
+                        &text_hash("The whole reply."), &seen, &info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[])),
+                    "listener-unnoted" => cut_after_intent(&mut store, |store| store.generation_commit_listener(&owner, &seen, None, &[], &[])),
+                    "continue-rewritten" => {
+                        let read = stored_rows(&store);
+                        let mut rows = read.clone();
+                        rows[1]["data"] = json!("The whole");
+                        let plan = PreparedVariablePlan { messages: PreparedMessages::between(&read, rows, &[Some(0), Some(1)], 0), ..Default::default() };
+                        cut_after_intent(&mut store, |store| store.generation_commit_listener(&owner, &plan, None, &[], &[]));
+                    }
+                    _ => {}
+                }
+            } else {
+                let first = commit_first_choice(&mut store, &owner, &info);
+                if kind == "later-choices" {
+                    cut_after_intent(&mut store, |store| store.generation_output_commit_with_variants(&owner, &reply(2), &PreparedVariablePlan::default(),
+                        &info, CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: vec!["The whole reply.".into(), "Another.".into()] }));
+                }
+            }
+            end_process(&store, &owner);
+            let record = store.generation_record(&owner.ticket).unwrap();
+            // The journal can name a write that was never reserved.
+            let unreserved = kind.starts_with("unreserved");
+            if unreserved { store.device_store().unwrap().connection().execute("DELETE FROM lww_intents", []).unwrap(); }
+            let unnoted = unreserved || matches!(kind, "reply" | "continue" | "listener-unnoted" | "continue-rewritten" | "later-choices");
+            assert_eq!(record.attempt.is_some(), unnoted, "{case}");
+            let mut store = if older { start_without_the_journal(store, directory.path()) }
+                else { drop(store); PersistentStore::open(directory.path()).unwrap() };
+            if let (true, Some(attempt)) = (older, &record.attempt) {
+                assert!(read_receipt(&store.connection, &attempt.request_id).unwrap().is_none(), "{case}");
+                assert_eq!(store.revision().unwrap(), attempt.expected_revision + i64::from(!unreserved), "{case}");
+            }
+            if later {
+                let end = stored_rows(&store).len() as i64;
+                edit_effect_history(&mut store, end, 0, vec![json!({"role":"user","chatId":"later","data":"Later."}),
+                    json!({"role":"char","chatId":"answer","data":"Answer."})]);
+                // Nothing in the library names the write of the listener any more.
+                if kind == "listener-unnoted" { variable_map(&mut store, json!({"$seen":"changed"})); }
+            }
+            drop(store);
+
+            open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
+            let app = crate::test_app::mock_app();
+            app.manage(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
+            let listed = commands::active(app.handle().clone()).await.unwrap().into_iter().map(|status| status.ticket).collect::<Vec<_>>();
+            assert_eq!(listed, [owner.ticket.clone()], "{case}");
+            let status = commands::status(app.handle().clone(), owner.ticket.clone(), None).await.unwrap();
+            let proof = commands::proof(app.handle().clone(), owner.ticket.clone()).await
+                .map(|proof| (proof.at, proof.output_message_id == Some(status.message_id.clone()))).map_err(|error| error.to_string());
+            let texts = |store: &PersistentStore| stored_rows(store).iter().map(|row| row["data"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            let (rows, chat, free) = with_store_mut(app.state(), |store| {
+                if status.reroll_pending { store.generation_finish_reroll(&owner.ticket, RerollAction::Recover, "page")?; }
+                let (rows, chat) = (texts(store), effects_conversation(store));
+                let next = store.generation_reserve(Target { expected_revision: store.revision()?, ..record.target.clone() })?;
+                Ok((rows, chat, matches!(store.generation_start(&next)?, Start::Started { .. })))
+            }).unwrap();
+            let seen = chat["scriptstate"].get("$seen").cloned().unwrap_or_default();
+            let kept = chat["toolCalls"].get("roll").is_some();
+            ended.push((case.clone(), status.phase, status.pending_commit, proof, rows, seen, kept, free));
+
+            let reply = match kind { "first-choice" => "A!", _ if unreserved => "The whole", _ => "The whole reply." };
+            let mut rows = vec!["Question.".to_owned(), reply.to_owned()];
+            if later { rows.extend(["Later.".to_owned(), "Answer.".to_owned()]); }
+            let seen = match kind {
+                "listener-unnoted" if later => json!("changed"),
+                "listener" | "reply" | "continue" | "listener-unnoted" => json!("true"),
+                _ => Value::Null,
+            };
+            expected.push((case, Phase::Interrupted, false, Ok(("interrupted", true)), rows, seen, kind == "listener", true));
+        }
+    }
+    assert_eq!(ended, expected);
+}
+
+// The library still shows the IDs that a cut preparation wrote, so its end names them.
+#[test]
+fn a_cut_preparation_settles_the_ids_that_an_older_release_stored() {
+    let (directory, mut store, intent) = effects_fixture(json!({}));
+    let owner = effects_owner(&mut store, &intent);
+    let (attempt, assignments) = interrupt_ids_after_intent(&mut store, &owner);
+    end_process(&store, &owner);
+    let store = start_without_the_journal(store, directory.path());
+    assert_stored_assignments(&store, &assignments);
+    drop(store);
+    crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let ended = store.generation_recover(&owner.ticket).unwrap();
+    assert_eq!((ended.phase, ended.pending_commit), (Phase::Interrupted, false));
+    assert_eq!(verified_receipt(&mut store, &owner.ticket).request_id, attempt.request_id);
+    assert!(store.generation_effects_evidence(&owner.ticket).unwrap().is_some());
+}
+
+// The new reply of a reroll, before, while and after it takes the place of the old one.
+#[test]
+fn a_reroll_is_projected_once_after_a_release_that_forgot_its_receipts() {
+    for claim in ["pending", "issued", "projected"] {
+        for later in [false, true] {
+            let case = format!("{claim}, later exchange {later}");
+            let (directory, mut store, owner, _) = completed_reroll(None);
+            let commit = |store: &mut PersistentStore| store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap();
+            match claim {
+                "issued" => { with_lagging_journal(&mut store, &owner, commit); }
+                "projected" => { commit(&mut store); }
+                _ => {}
+            }
+            end_process(&store, &owner);
+            let mut store = start_without_the_journal(store, directory.path());
+            if later {
+                let end = stored_rows(&store).len() as i64;
+                edit_effect_history(&mut store, end, 0, vec![elsewhere("later")]);
+            }
+            let (before, revision) = (stored_rows(&store), store.revision().unwrap());
+            drop(store);
+            crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
+            let mut store = PersistentStore::open(directory.path()).unwrap();
+            let projected = store.generation_finish_reroll(&owner.ticket, RerollAction::Recover, "page").unwrap();
+            assert!(matches!(projected, RerollDisposition::Projected(_)), "{case}: {projected:?}");
+            assert_eq!(store.revision().unwrap(), revision + i64::from(claim == "pending"), "{case}");
+            let rows = stored_rows(&store);
+            if claim != "pending" { assert_eq!(rows, before, "{case}"); }
+            let mut texts = vec!["Question.", "First.", "Keep.", "Later."];
+            if later { texts.push("Written elsewhere."); }
+            assert_eq!(rows.iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>(), texts, "{case}");
+            assert_eq!(rows[1]["responseVariants"]["candidates"].as_array().unwrap().len(), 2, "{case}");
+            assert_eq!(store.generation_finish_reroll(&owner.ticket, RerollAction::Recover, "page").unwrap(), projected, "{case}");
+            assert!(store.generation_effects_evidence(&owner.ticket).unwrap().is_some(), "{case}");
         }
     }
 }

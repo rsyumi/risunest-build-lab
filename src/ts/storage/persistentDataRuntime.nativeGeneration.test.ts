@@ -3173,6 +3173,31 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([expect.objectContaining({ message: 'Synthetic lost proof response' })])
         })
 
+        it.each(['proof-unavailable', 'receipt-integrity', 'effect-receipt-integrity'])('reloads the conversation of a send of an ended process that native refuses to prove (%s)', async (code) => {
+            const first = await nativeRuntime()
+            const { store, runtime, native, saveFailures } = await nativeRuntime({ store: first.store, active: [routeStatus('running', 'none')] })
+            native.port.proof = async () => { throw { code: 'validation', message: `native-generation:${code}` } }
+            // Native stores the saved reply beside a save of the page.
+            const revision = await commitNativeRow(store)
+            editFirstRow()
+            runtime.markPersistentDataDirty(1)
+            const save = runtime.flushPendingDataLocally('start-edit')
+            native.publish(routeStatus('interrupted', 'committed', revision))
+            await expect(save).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }])
+
+            await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+            expect(liveRows()).toEqual(OUTPUT_ROWS)
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            editFirstRow()
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('after-lost-proof')
+            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
+            expect(saveFailures).toEqual([])
+            expect(native.cancels).toEqual([])
+        })
+
         it('adopts a recovered native reply after windowed selection creates pending activation changes', async () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({
                 windowed: true, initialSelection: false, active: [routeStatus('running', 'none')], settle: false,
