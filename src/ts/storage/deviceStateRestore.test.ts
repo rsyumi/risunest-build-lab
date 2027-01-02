@@ -2,12 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
     flush: vi.fn(async () => {}), reload: vi.fn(async () => {}),
-    settings: vi.fn(() => ({ nativeFileLogEnabled: false })), updates: vi.fn(),
+    settings: vi.fn(() => ({ nativeFileLogEnabled: false, luaMemoryLimitMiB: 768 })), updates: vi.fn(),
     hub: vi.fn(),
-    item: (key: string) => key === 'risuNestLuaSettings' ? JSON.stringify({ memoryLimitMiB: 768 }) : null,
 }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
-vi.mock('./deviceMarkers', () => ({ getDeviceMarkers: () => ({ flush: state.flush, getItem: state.item }), reloadDeviceMarkers: state.reload }))
+vi.mock('./deviceMarkers', () => ({ getDeviceMarkers: () => ({ flush: state.flush }), reloadDeviceMarkers: state.reload }))
 vi.mock('./deviceSettings', () => ({ reloadDeviceSettings: state.settings }))
 vi.mock('../update/settings', () => ({ reloadAppUpdateSettings: state.updates }))
 vi.mock('../characterCards', () => ({ applyHubSelection: state.hub }))
@@ -19,7 +18,7 @@ import { flushDeviceStateBeforeRestore, refreshDeviceStateAfterRestore } from '.
 
 describe('restored device runtime state', () => {
     beforeEach(() => vi.clearAllMocks())
-    it('flushes before restore and reapplies the restored hub and native log preference and the Lua limit of this device', async () => {
+    it('flushes before restore and reapplies the restored hub, Lua limit and native log preference', async () => {
         await flushDeviceStateBeforeRestore()
         expect(state.flush).toHaveBeenCalledOnce()
         await refreshDeviceStateAfterRestore()

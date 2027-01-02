@@ -15,7 +15,7 @@ import { get } from "svelte/store";
 import { setDatabase, getDatabase, type Database } from "./storage/database.svelte";
 import { getStartupExclusions, loadDeviceSettings } from "./storage/deviceSettings";
 import { recordNativeLogError, setNativeLogFileEnabled } from "./nativeLog";
-import { applyStoredLuaMemoryLimit } from "./nativeLuaMemory";
+import { applyLuaMemoryLimit } from "./nativeLuaMemory";
 import { generationDiagnostics, type StoreOperationTrace } from './generationDiagnostics'
 import { createNativeGenerationPort } from './storage/nativeGeneration'
 import { registerRuntimeErrorHandlers } from "./runtimeErrors";
@@ -310,7 +310,11 @@ export async function loadData() {
         // A restore or a received change later in this run must not start the plugins either.
         if (pluginsExcludedAtStart) keepPluginsOffForThisStart()
         if (isTauri) {
-            await applyStoredLuaMemoryLimit()
+            try {
+                await applyLuaMemoryLimit(deviceSettings.luaMemoryLimitMiB)
+            } catch (error) {
+                console.error('Could not apply the Lua memory limit', error)
+            }
             stage = 'native-log'
             try {
                 await setNativeLogFileEnabled(deviceSettings.nativeFileLogEnabled)

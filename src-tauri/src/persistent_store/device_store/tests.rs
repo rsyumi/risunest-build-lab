@@ -773,7 +773,6 @@ fn device_settings_accept_only_the_assigned_keys() {
             "nightlyWarned",
             "mcpStdioApprovals",
             "risuNestDeviceSettings",
-            "risuNestLuaSettings",
             "risuNestAppLock",
             "risuNestStartupExclusions",
             "risuNestPluginSyncSettings",
@@ -1450,7 +1449,6 @@ mod section_exchange {
         let (_directory, mut store) = open();
         for key in [
             "risuNestAppLock",
-            "risuNestLuaSettings",
             "official-account.association.v1",
             "official-account.asset-ledger.v1",
             "official-account.pending-assets.v1",
@@ -1479,16 +1477,13 @@ mod section_exchange {
     }
 
     #[test]
-    fn app_lock_and_lua_settings_stay_local_across_backup_capture_and_device_restore() {
+    fn app_lock_stays_local_across_backup_capture_and_device_restore() {
         let (directory, mut source) = open();
         let (_target_directory, mut target) = open();
-        let local_keys = ["risuNestAppLock", "risuNestLuaSettings"];
-        let source_value = serde_json::json!("synthetic-source-value");
-        let target_value = serde_json::json!("synthetic-target-value");
-        for key in local_keys {
-            source.write_setting(key, &source_value).unwrap();
-            target.write_setting(key, &target_value).unwrap();
-        }
+        let source_lock = serde_json::json!("synthetic-source-lock");
+        let target_lock = serde_json::json!("synthetic-target-lock");
+        source.write_setting("risuNestAppLock", &source_lock).unwrap();
+        target.write_setting("risuNestAppLock", &target_lock).unwrap();
         source.write_setting("risuNestDeviceSettings", &serde_json::json!({ "restored": true })).unwrap();
         let captured = source.capture_backup_sections(&[SectionKind::LocalSettings, SectionKind::Hypa, SectionKind::LocalPlugins], directory.path()).unwrap();
         let mut keys = Vec::new();
@@ -1499,11 +1494,9 @@ mod section_exchange {
         let stamp = risunest_sync_wire::stamp::Stamp { physical_ms: 1.into(), logical: 0, writer_id: uuid::Uuid::new_v4().to_string() };
         super::super::sections::restore_frozen_backup_sections(&tx, &frozen, &stamp).unwrap();
         tx.commit().unwrap();
-        for key in local_keys {
-            assert_eq!(target.read_setting(key).unwrap().as_ref(), Some(&target_value));
-            assert_eq!(source.read_setting(key).unwrap().as_ref(), Some(&source_value));
-        }
+        assert_eq!(target.read_setting("risuNestAppLock").unwrap(), Some(target_lock));
         assert_eq!(target.read_setting("risuNestDeviceSettings").unwrap(), Some(serde_json::json!({ "restored": true })));
+        assert_eq!(source.read_setting("risuNestAppLock").unwrap(), Some(source_lock));
     }
 
     #[test]

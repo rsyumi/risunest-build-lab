@@ -155,7 +155,6 @@ beforeEach(() => {
 afterEach(() => {
     setPluginStartupSyncExcluded(false)
     configurePluginStartup(() => false, async () => {})
-    startup.markers.getItem.mockImplementation(() => null)
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
 })
@@ -222,7 +221,6 @@ describe('bootstrap recovery exclusions', () => {
     it.each([true, false])('skips account and sync startup work while reaching UI (native=%s)', async (native) => {
         startup.native = native
         startup.exclusions = ['account', 'sync']
-        startup.markers.getItem.mockImplementation(key => key === 'risuNestLuaSettings' ? JSON.stringify({ memoryLimitMiB: 1536 }) : null)
         await loadData()
         expect(bootFailure.set).toHaveBeenLastCalledWith(expect.objectContaining({
             stage: 'ui-state', message: startup.stop.message,

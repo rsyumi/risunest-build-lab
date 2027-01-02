@@ -2166,17 +2166,18 @@ fn normalization_evidence(record: &Record) -> StoreResult<NormalizationEvidence>
     })
 }
 
-fn normalization_receipt_matches(db: &Connection, receipt: &NormalizationReceipt) -> StoreResult<bool> {
-    receipt_matches(db, &receipt.request_id, &receipt.intent_digest, receipt.receipt_revision)
-}
-
 fn read_receipt(db: &Connection, request_id: &str) -> StoreResult<Option<(String, i64)>> {
     Ok(db.query_row("SELECT digest,revision FROM lww_requests WHERE request_id=?1",
         [request_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
 }
 
-fn receipt_matches(db: &Connection, request_id: &str, hash: &str, revision: i64) -> StoreResult<bool> {
-    Ok(read_receipt(db, request_id)?.is_some_and(|(digest, at)| digest == hash && at == revision))
+/// Whether the library proves a write that `record` holds as settled. A record settles a write only from its receipt, and this
+/// build keeps that receipt. A release that does not know the journal removes it with those of ordinary commits, so for a
+/// record of an ended process a missing receipt is no objection, while one that differs is.
+fn settled_write_proven(db: &Connection, record: &Record, request_id: &str, hash: &str, revision: i64) -> StoreResult<bool> {
+    if let Some((digest, at)) = read_receipt(db, request_id)? { return Ok(digest == hash && at == revision); }
+    Ok(record.session.as_deref() != Some(runtime_session_id())
+        && super::active_generation(db)? == record.target.library_identity && super::current_revision(db)? >= revision)
 }
 
 impl PersistentStore {
@@ -2202,7 +2203,8 @@ impl PersistentStore {
         let mut evidence = normalization_evidence(&record)?;
         if let NormalizationEvidence::Recorded(receipt) = &evidence {
             if self.library_identity()? == record.target.library_identity && self.lww_binding_authority()? == record.target.binding_authority {
-                if self.revision()? < receipt.receipt_revision || !normalization_receipt_matches(&self.connection, receipt)? { return Err(invalid("receipt-integrity")); }
+                if self.revision()? < receipt.receipt_revision || !settled_write_proven(&self.connection, &record,
+                    &receipt.request_id, &receipt.intent_digest, receipt.receipt_revision)? { return Err(invalid("receipt-integrity")); }
                 evidence = NormalizationEvidence::Verified(receipt.clone());
             }
         }
@@ -3762,7 +3764,7 @@ impl PersistentStore {
         // Removing an intent that applied nothing also clears its attempt.
         let current = self.generation_record(ticket)?;
         if current.attempt.as_ref().map(|value| &value.request_id) != Some(&attempt.request_id) { return Ok(current); }
-        let receipt = read_receipt(&self.connection, &attempt.request_id)?;
+        let mut receipt = read_receipt(&self.connection, &attempt.request_id)?;
         let mut pending: bool = self.device_store()?.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [&attempt.request_id], |row| row.get(0))?;
         if let Some((digest, revision)) = &receipt {
@@ -3786,6 +3788,10 @@ impl PersistentStore {
             }
             // Keep the exact attempt and its capacity obligation when proof is unavailable. Never replay to the new target.
             if pending { return if previous.phase.terminal() { Ok(previous.clone()) } else { self.generation_stale_record(ticket, previous) }; }
+        }
+        if receipt.is_none() && !pending && !known_unapplied && self.generation_attempt_stored(previous, attempt)? {
+            // A commit applies at the revision it expects.
+            receipt = attempt.expected_revision.checked_add(1).map(|revision| (attempt.intent_digest.clone(), revision));
         }
         let mut next = previous.clone();
         let retire_graph = receipt.is_some() && matches!(attempt.kind, AttemptKind::RequestPatch { graph_changed: true, .. });
@@ -3946,6 +3952,27 @@ impl PersistentStore {
             self.generation_replace_record(ticket, previous, &next)?;
         }
         Ok(next)
+    }
+
+    /// Whether the library shows the commit of an attempt of an ended process that left neither an intent nor a receipt. A
+    /// release that does not know the journal replays the intent at its start and then removes both.
+    fn generation_attempt_stored(&mut self, record: &Record, attempt: &Attempt) -> StoreResult<bool> {
+        if record.session.as_deref() == Some(runtime_session_id()) || self.library_identity()? != record.target.library_identity
+            || self.revision()? <= attempt.expected_revision {
+            return Ok(false);
+        }
+        if self.lww_request_written(&attempt.request_id)? { return Ok(true); }
+        // Later messages take over the version of the conversation, but not the reply.
+        let AttemptKind::Output { output_hash, .. } = &attempt.kind else { return Ok(false) };
+        let stored = self.generation_history_on_lease(&record.target, |store, lease| {
+            let (db, _) = store.read_view(lease)?;
+            let Some(index) = reroll::output_position(db, &record.target, output_message_id(record))? else { return Ok(false) };
+            // Only the first write of a new reply adds its message. Any other write is known by its text.
+            if record.checkpoint == 0 && streamed_tail(record).is_none() { return Ok(true); }
+            Ok(record.output_hash.as_ref() != Some(output_hash)
+                && follow::text_hash(&store.generation_output_row(&record.target, index, lease)?) == *output_hash)
+        });
+        match stored { Err(StoreError::Validation { .. }) => Ok(false), stored => stored }
     }
 
     pub(crate) fn generation_request_patch(&mut self, owner: &Owner, patch: GenerationRequestPatch) -> StoreResult<i64> {
@@ -4135,7 +4162,7 @@ impl PersistentStore {
             if !canonical_uuid(request_id) || !digest(hash) || revision <= record.target.expected_revision {
                 return Err(invalid("effect-receipt-integrity"));
             }
-            receipt_matches(&read, request_id, hash, revision)
+            settled_write_proven(&read, &record, request_id, hash, revision)
         };
         if let Some(receipt) = record.tool_receipt() {
             if !verified(&receipt.request_id, &receipt.digest, receipt.revision)? { return Ok(None); }
@@ -4268,10 +4295,11 @@ impl PersistentStore {
     }
 
     /// Drops the attempt of an earlier process's record that can no longer resolve: same library and binding,
-    /// neither an intent nor a receipt for its request, and an Effect attempt or a HistoryIds attempt whose target
-    /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
-    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset. A record that
-    /// fails is logged and the next one is still checked.
+    /// neither an intent nor a receipt for its request, no trace of it in the library, and neither an Output attempt nor
+    /// a HistoryIds attempt whose target is unchanged. Nothing is settled or reissued and no library row changes. A record
+    /// that has not ended ends Stale, except that a dispatched one stays for the recovery that stores its saved reply.
+    /// Only the first renderer open of a process calls this, after the reset. A record that fails is logged and the next
+    /// one is still checked.
     pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
         let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(()) };
         let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
@@ -4283,7 +4311,9 @@ impl PersistentStore {
                 continue;
             }
             let request = risunest_sync_wire::hash(attempt.request_id.as_bytes());
-            let changed = match attempt.kind {
+            let changed = self.generation_attempt_stored(&record, attempt).and_then(|stored| match attempt.kind {
+                // Recovery settles it.
+                _ if stored => Ok(false),
                 AttemptKind::Effect { .. } | AttemptKind::ToolCalls | AttemptKind::Listener { .. } | AttemptKind::RequestPatch { .. } => Ok(true),
                 AttemptKind::HistoryIds => match self.generation_snapshot(&record.target, false) {
                     Ok((_, fence)) => Ok(fence != record.fence),
@@ -4291,7 +4321,7 @@ impl PersistentStore {
                     Err(error) => Err(error),
                 },
                 AttemptKind::Output { .. } => Ok(false),
-            };
+            });
             match changed.and_then(|changed| if changed { self.generation_drop_unresolvable_attempt(sequence, &record) } else { Ok(false) }) {
                 Ok(true) => dropped.push(request),
                 Ok(false) => {}
@@ -4318,7 +4348,7 @@ impl PersistentStore {
         if intent || receipt || journal.records.get(&sequence) != Some(previous) { return Ok(false); }
         let mut next = previous.clone();
         next.attempt = None;
-        if !next.phase.terminal() { next.phase = Phase::Stale; }
+        if !next.phase.terminal() && rowless_dispatch(previous).is_none() && !awaits_choices(previous) { next.phase = Phase::Stale; }
         store_record(&tx, &mut journal, sequence, &next)?;
         tx.commit()?;
         Ok(true)
@@ -4768,7 +4798,7 @@ impl PersistentStore {
             || receipt.output_hash != output_hash || receipt.source_sequence == 0 || receipt.source_sequence > sequence {
             return Ok(ReceiptCheck::Missing);
         }
-        Ok(if receipt_matches(&self.connection, &receipt.request_id, &receipt.intent_digest, receipt.receipt_revision)? {
+        Ok(if settled_write_proven(&self.connection, record, &receipt.request_id, &receipt.intent_digest, receipt.receipt_revision)? {
             ReceiptCheck::Verified(receipt.clone())
         } else { ReceiptCheck::Mismatch })
     }
