@@ -157,6 +157,16 @@ export const library = {
         noMatch: "検索結果がありません。",
         showMore: "さらに表示（{0}件）",
     },
+    chatSearch: {
+        messageCount: "メッセージ {0}件",
+        replaceCount: "{0}件を置換",
+        previous: "前の結果",
+        next: "次の結果",
+        results: "結果一覧",
+        resize: "幅を調整",
+        searchFailed: "検索できませんでした。",
+        replaceFailed: "置換できませんでした。もう一度お試しください。",
+    },
     toggleEditor: {
         view: "カスタムトグルの表示形式",
         raw: "原文",

@@ -358,6 +358,7 @@
     const animationFrames = new Set<number>()
     const layoutFrameResolvers = new Map<number, () => void>()
     let highlightTimer: ReturnType<typeof setTimeout> | null = null
+    let highlighted: HTMLElement | null = null
     let autoScrollTimer: ReturnType<typeof setTimeout> | null = null
     let navigationGeneration = 0
     let positionGeneration = 0
@@ -372,6 +373,8 @@
     let pendingReturn: object | null = null
     // How long after the last row got its height others can still get theirs.
     const PLACE_HOLD_MS = 1000
+    // How far down the screen a jump puts a place inside a message.
+    const SPOT_PLACE = 0.35
     const holdsPlaces = isIOS()
     let heldPlace: ChatViewportAnchor | null = null
     let heldPlaceTimer: ReturnType<typeof setTimeout> | null = null
@@ -3703,8 +3706,7 @@
         layoutFrameResolvers.clear()
         for (const resolve of pendingLayoutResolves) resolve()
         scheduledReconcileFrame = null
-        if (highlightTimer) clearTimeout(highlightTimer)
-        highlightTimer = null
+        endHighlight()
         if (autoScrollTimer) clearTimeout(autoScrollTimer)
         autoScrollTimer = null
     }
@@ -4333,15 +4335,7 @@
                 const element = mountedElements.get(key)
                 if (!element) return false
                 suppressScroll = true
-                scrollRowIntoView(element, options)
-                if (options.highlight) {
-                    if (highlightTimer) clearTimeout(highlightTimer)
-                    element.classList.add('ring-2', 'ring-blue-500')
-                    highlightTimer = setTimeout(() => {
-                        element.classList.remove('ring-2', 'ring-blue-500')
-                        highlightTimer = null
-                    }, 2000)
-                }
+                showRow(element, options)
                 holdPlace({
                     key,
                     indexHint: index + startOffset,
@@ -4388,6 +4382,27 @@
         await jumpToLatestMessage()
     }
 
+    function showRow(element: HTMLElement, options: ChatViewportJumpOptions): void {
+        const spot = options.spot?.(element)
+        if (spot && scrollContainer) {
+            const view = scrollContainer.getBoundingClientRect()
+            scrollContainer.scrollBy({ top: spot.rect.top - view.top - view.height * SPOT_PLACE, behavior: 'instant' })
+        } else scrollRowIntoView(element, options)
+        if (!options.highlight) return
+        endHighlight()
+        if (spot?.marked) return
+        highlighted = element
+        element.classList.add('ring-2', 'ring-blue-500')
+        highlightTimer = setTimeout(endHighlight, 2000)
+    }
+
+    function endHighlight(): void {
+        if (highlightTimer) clearTimeout(highlightTimer)
+        highlightTimer = null
+        highlighted?.classList.remove('ring-2', 'ring-blue-500')
+        highlighted = null
+    }
+
     function scrollRowIntoView(
         element: HTMLElement,
         options: ChatViewportJumpOptions,
@@ -4418,11 +4433,19 @@
             await waitForLayout()
             if (destroyed || scope !== currentChatScope()) return false
         }
+        if (options.spot) {
+            // The place is known once the message is drawn, which can take longer than drawing message 0.
+            const generation = navigationGeneration
+            const scrolledAt = userScrollIntentAt
+            if (await waitForRowMount(key, generation)) await waitForLayout()
+            if (destroyed || generation !== navigationGeneration || scrolledAt !== userScrollIntentAt || scope !== currentChatScope())
+                return false
+        }
         const element = mountedElements.get(key)
         if (!element) return false
         initialLatestFollow = false
         suppressScroll = true
-        scrollRowIntoView(element, options)
+        showRow(element, options)
         holdPlace({
             key,
             indexHint: 0,
@@ -4436,8 +4459,8 @@
         return true
     }
 
-    export function jumpToTop(): Promise<boolean> {
-        return jumpToConversationStartRow()
+    export function jumpToTop(options: ChatViewportJumpOptions = {}): Promise<boolean> {
+        return jumpToConversationStartRow(options)
     }
 
     export async function jumpToBottom(): Promise<boolean> {

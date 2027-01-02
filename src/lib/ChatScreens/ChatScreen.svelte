@@ -20,13 +20,23 @@
     import { onDestroy } from 'svelte';
     import { restoreFocusAfterInputBlock } from '../../ts/ui/restoreFocusAfterInputBlock';
     import { provideChatWindowLayer } from './ChatWindowLayer.svelte';
+    import ChatSearchPanel from './ChatSearchPanel.svelte';
+    import { chatSearchUi, provideChatSearchPane } from '../../ts/chatSearch/chatSearchUi.svelte';
     const navigationBlocked = derived(navigationActivity, activity => activity !== null)
     onDestroy(restoreFocusAfterInputBlock(navigationBlocked))
     let openChatList = $state(false)
     let windowLayer = $state<HTMLElement>()
     provideChatWindowLayer(() => windowLayer)
+    let chatPane = $state<HTMLElement>()
+    let searchDocked = $state(false)
     $effect(() => {
-        if ($selectedCharID < 0 || !DBState.db.characters[$selectedCharID]) openChatList = false
+        if ($selectedCharID < 0 || !DBState.db.characters[$selectedCharID]) {
+            openChatList = false
+            chatSearchUi.open = false
+        }
+    })
+    $effect(() => {
+        if (chatPane) return provideChatSearchPane(chatPane.parentElement!, () => $navigationBlocked || openChatList || !!windowLayer?.childElementCount)
     })
 
     const wallPaper = `background: url(${defaultWallpaper})`
@@ -52,9 +62,9 @@
     });
 </script>
 
-<div class="relative min-w-0 grow h-full" class:risu-text-on-dark={textOnDark} aria-busy={$navigationBlocked}>
+<div class="relative min-w-0 grow h-full" class:flex={searchDocked} class:risu-text-on-dark={textOnDark} aria-busy={$navigationBlocked}>
     <!-- Paint containment lays out fixed layers from card and module HTML in the chat pane and clips them to it, so they never cover the sidebar. -->
-    <div class="relative z-0 min-w-0 h-full contain-paint" inert={$navigationBlocked}>
+    <div class="relative z-0 min-w-0 h-full contain-paint" class:flex-1={searchDocked} inert={$navigationBlocked} bind:this={chatPane}>
     {#if DBState.db.theme === 'waifu'}
         <div class="grow h-full flex justify-center relative" style="{bgImg.length < 4 ? wallPaper : bgImg}">
             <BackgroundDom />
@@ -100,8 +110,11 @@
         </div>
     {/if}
     </div>
+    {#if chatSearchUi.open && chatPane}
+        <ChatSearchPanel chat={chatPane} bind:docked={searchDocked} />
+    {/if}
     <!-- Above the chat and its HTML, below the loading overlay and the conversation list. -->
-    <div class="absolute top-0 left-0 z-10" inert={$navigationBlocked}>
+    <div class="absolute top-0 left-0 z-10" hidden={chatSearchUi.open && !searchDocked} inert={$navigationBlocked}>
         <SideBarArrow />
     </div>
     <!-- Dialogs in the chat screen that cover the whole window. They sit on the app's dialog layers rather than under the chat screen's overlays, so they are hidden while another conversation loads. -->

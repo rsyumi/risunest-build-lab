@@ -157,6 +157,16 @@ export const library = {
         noMatch: "Không có kết quả.",
         showMore: "Xem thêm ({0} mục)",
     },
+    chatSearch: {
+        messageCount: "{0} tin nhắn",
+        replaceCount: "Thay thế {0} mục",
+        previous: "Kết quả trước",
+        next: "Kết quả tiếp theo",
+        results: "Danh sách kết quả",
+        resize: "Điều chỉnh độ rộng",
+        searchFailed: "Không thể tìm kiếm.",
+        replaceFailed: "Không thể thay thế. Vui lòng thử lại.",
+    },
     toggleEditor: {
         view: "Xem công tắc tùy chỉnh",
         raw: "Văn bản gốc",

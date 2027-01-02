@@ -1652,6 +1652,7 @@ export const languageJapanese = {
         loadout: "ロードアウト",
         reroll: "再生成",
         unreroll: "再生成を取り消す",
+        chatSearch: "チャットを検索",
         translate: "翻訳",
         remove: "削除",
         edit: "編集",

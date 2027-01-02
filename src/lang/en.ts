@@ -1772,6 +1772,7 @@ export const languageEnglish = {
     hotkeyDesc: {
         reroll: "Reroll",
         unreroll: "Undo Reroll",
+        chatSearch: "Search chat",
         translate: "Translate",
         remove: "Remove",
         edit: "Edit",

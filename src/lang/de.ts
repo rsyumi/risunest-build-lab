@@ -1717,6 +1717,7 @@ export const languageGerman = {
         loadout: "Konfiguration",
         "reroll": "Regenerieren",
         "unreroll": "Regenerieren rückgängig machen",
+        "chatSearch": "Chat durchsuchen",
         "translate": "Übersetzen",
         "remove": "Entfernen",
         "edit": "Bearbeiten",

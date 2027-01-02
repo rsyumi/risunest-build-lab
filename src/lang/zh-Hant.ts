@@ -1764,6 +1764,7 @@ export const languageChineseTraditional = {
     "hotkeyDesc": {
         "reroll": "重新生成",
         "unreroll": "復原重新生成",
+        "chatSearch": "搜尋聊天",
         "translate": "翻譯",
         "remove": "移除",
         "edit": "編輯",

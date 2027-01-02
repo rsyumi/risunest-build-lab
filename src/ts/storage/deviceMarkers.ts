@@ -24,6 +24,7 @@ export const DEVICE_MARKER_KEYS = [
     'mcpStdioApprovals',
     'risuNestDisplayRecovery',
     'risuNestAppLock',
+    'risuNestChatSearchWidth',
 ] as const
 
 export type DeviceMarkerKey = (typeof DEVICE_MARKER_KEYS)[number]

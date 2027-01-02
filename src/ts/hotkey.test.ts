@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { setAppLockInputBlocked } from './appLock/input'
+import { chatSearchUi, provideChatSearchPane, provideChatSearchViewport } from './chatSearch/chatSearchUi.svelte'
+import type { ChatViewportHandle } from './chatViewport'
 
 const mocks = vi.hoisted(() => {
     function store<T>(initial: T, onSet?: (value: T) => void) {
@@ -177,6 +179,27 @@ describe('character hotkeys', () => {
         expect(mocks.changeChar).toHaveBeenNthCalledWith(1, 0)
         expect(mocks.changeChar).toHaveBeenNthCalledWith(2, 3)
         expect(mocks.changeChar).toHaveBeenNthCalledWith(3, 0)
+    })
+
+    it('opens the chat search over a chat, and otherwise leaves the key to the browser', async () => {
+        mocks.database.hotkeys.push({ key: 'f', action: 'chatSearch' })
+        onTestFinished(() => { mocks.database.hotkeys.pop() })
+        let keydown!: (event: KeyboardEvent) => Promise<void>
+        vi.spyOn(document, 'addEventListener').mockImplementation((type, handler) => {
+            if (type === 'keydown') keydown = handler as unknown as typeof keydown
+        })
+        initHotkey()
+        const press = async () => {
+            const event = new KeyboardEvent('keydown', { key: 'f', cancelable: true })
+            await keydown(event)
+            return [event.defaultPrevented, chatSearchUi.open]
+        }
+        expect(await press()).toEqual([false, false])
+        const pane = document.body.appendChild(document.createElement('div'))
+        const release = [provideChatSearchViewport({} as ChatViewportHandle), provideChatSearchPane(pane, () => false)]
+        expect(await press()).toEqual([true, true])
+        for (const undo of release) undo()
+        pane.remove()
     })
 
     it.each([

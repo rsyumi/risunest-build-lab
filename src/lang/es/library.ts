@@ -157,6 +157,16 @@ export const library = {
         noMatch: "No hay resultados.",
         showMore: "Ver más ({0})",
     },
+    chatSearch: {
+        messageCount: "Mensajes: {0}",
+        replaceCount: "Reemplazar ({0})",
+        previous: "Resultado anterior",
+        next: "Resultado siguiente",
+        results: "Lista de resultados",
+        resize: "Ajustar ancho",
+        searchFailed: "No se pudo buscar.",
+        replaceFailed: "No se pudo reemplazar. Inténtalo de nuevo.",
+    },
     toggleEditor: {
         view: "Vista de interruptores personalizados",
         raw: "Texto original",

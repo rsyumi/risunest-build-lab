@@ -1718,6 +1718,7 @@ export const languageSpanish = {
         loadout: "Conjunto de ajustes",
         "reroll": "Regenerar",
         "unreroll": "Deshacer Regeneración",
+        "chatSearch": "Buscar en el chat",
         "translate": "Traducir",
         "remove": "Eliminar",
         "edit": "Editar",

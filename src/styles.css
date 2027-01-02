@@ -509,6 +509,21 @@ select optgroup {
   text-decoration: line-through;
 }
 
+/* Matches of the chat search, marked in the messages on screen.
+   Opaque and with their own text color, so they stay readable over any message design. */
+::highlight(risu-chat-search) {
+  background-color: color-mix(in srgb, var(--risu-theme-primary-500) 35%, var(--risu-theme-bgcolor));
+  color: var(--risu-theme-textcolor);
+}
+::highlight(risu-chat-search-written) {
+  background-color: color-mix(in srgb, var(--risu-theme-success-400) 32%, var(--risu-theme-bgcolor));
+  color: var(--risu-theme-textcolor);
+}
+::highlight(risu-chat-search-current) {
+  background-color: var(--risu-theme-primary-500);
+  color: var(--risu-theme-primary-foreground);
+}
+
 .prose pre {
   background-color: var(--tw-prose-pre-bg);
   color: var(--tw-prose-pre-code);

@@ -157,6 +157,16 @@ export const library = {
         noMatch: "找不到搜尋結果。",
         showMore: "顯示更多（{0} 項）",
     },
+    chatSearch: {
+        messageCount: "{0} 則訊息",
+        replaceCount: "取代 {0} 項",
+        previous: "上一個結果",
+        next: "下一個結果",
+        results: "結果清單",
+        resize: "調整寬度",
+        searchFailed: "搜尋失敗。",
+        replaceFailed: "取代失敗，請再試一次。",
+    },
     toggleEditor: {
         view: "自訂開關檢視方式",
         raw: "原文",

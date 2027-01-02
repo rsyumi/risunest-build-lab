@@ -17,6 +17,8 @@ export interface ChatViewportJumpOptions {
     // Height covered by an overlay at the bottom of the scroll area; 'end' keeps the row above it.
     bottomInset?: number
     highlight?: boolean
+    // A place inside the row to show instead of its edge. Where the place is marked, the row is not highlighted.
+    spot?: (row: HTMLElement) => { rect: DOMRect; marked: boolean } | null
     // The index is that of the latest message, also when a commit replaces it during the jump.
     latest?: boolean
 }
@@ -75,7 +77,7 @@ export interface ChatViewportHandle {
     jumpTo(index: number, options?: ChatViewportJumpOptions): Promise<boolean>
     jumpToLatestMessage(): Promise<void>
     scrollToLatestMessage(): Promise<void>
-    jumpToTop(): Promise<boolean>
+    jumpToTop(options?: ChatViewportJumpOptions): Promise<boolean>
     jumpToBottom(): Promise<boolean>
     navigateMessage(direction: ChatViewportStepDirection, bottomInset?: number): Promise<boolean>
 }

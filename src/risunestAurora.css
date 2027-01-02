@@ -504,3 +504,12 @@ html.risu-aurora :is(.x-risu-streaming-thought-preview, details[data-risu-stream
   border-radius: calc(0.75rem * var(--risu-radius-scale, 1));
   background-color: var(--aurora-fill);
 }
+
+/* The docked chat search is a rounded card on the shell, like the stage beside it */
+html.risu-aurora .risu-chat-search-docked {
+  height: auto;
+  margin: 0.5rem 0.5rem 0.5rem 0;
+  border: 1px solid var(--aurora-line);
+  border-radius: var(--aurora-radius);
+  box-shadow: var(--aurora-shadow);
+}

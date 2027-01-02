@@ -157,6 +157,16 @@ export const library = {
         noMatch: "没有搜索结果。",
         showMore: "查看更多（{0} 个）",
     },
+    chatSearch: {
+        messageCount: "{0} 条消息",
+        replaceCount: "替换 {0} 处",
+        previous: "上一个结果",
+        next: "下一个结果",
+        results: "结果列表",
+        resize: "调整宽度",
+        searchFailed: "搜索失败。",
+        replaceFailed: "替换失败，请重试。",
+    },
     toggleEditor: {
         view: "查看自定义开关",
         raw: "原文",

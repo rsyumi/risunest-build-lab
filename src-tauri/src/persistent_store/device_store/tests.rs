@@ -781,6 +781,7 @@ fn device_settings_accept_only_the_assigned_keys() {
             "risuNestUpdateSettings",
             "risuNestServerSyncRestoreHold",
             "risuNestDisplayRecovery",
+            "risuNestChatSearchWidth",
             "official-account.association.v1",
             "official-account.asset-ledger.v1",
             "official-account.pending-assets.v1",

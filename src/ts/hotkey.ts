@@ -12,6 +12,7 @@ import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes"
 import { changeChar } from "./characters"
 import { deactivateActiveWorkingSet } from "./storage/persistentDataRuntime.svelte"
 import { trackClosing } from "./ui/navigationActivity"
+import { openChatSearch } from "./chatSearch/chatSearchUi.svelte"
 
 import { isCompositionKey, shortcutModifier } from './hotkeyModifier'
 import { isPlaygroundCharacter } from './playgroundCharacter'
@@ -167,6 +168,10 @@ export function initHotkey(){
                     if(database.enableScrollToActiveChar !== false){
                         window.dispatchEvent(new CustomEvent('scrollToActiveCharacter'))
                     }
+                    break
+                }
+                case 'chatSearch':{
+                    hotKeyRanThisTime = openChatSearch()
                     break
                 }
                 case 'loadout':{

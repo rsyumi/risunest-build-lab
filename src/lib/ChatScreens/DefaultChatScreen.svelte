@@ -10,7 +10,7 @@
 
     import Suggestion from './Suggestion.svelte';
     import { createLiveChatParserIndirections, createLiveChatParserSource } from 'src/ts/liveDisplayParserLease';
-    import { CameraIcon, ChevronDownIcon, ChevronUpIcon, ChevronsDownIcon, ChevronsUpIcon, DatabaseIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, SparkleIcon, CompassIcon, ChevronRightIcon } from "@lucide/svelte";
+    import { CameraIcon, ChevronDownIcon, ChevronUpIcon, ChevronsDownIcon, ChevronsUpIcon, DatabaseIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, SearchIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, SparkleIcon, CompassIcon, ChevronRightIcon } from "@lucide/svelte";
     import { selectedCharID, PlaygroundStore, createSimpleCharacter, hypaV3ModalOpen, ScrollToMessageStore, additionalChatMenu, additionalFloatingActionButtons, easyPanelStore, chatPanelStore, onboardingModalStore, moduleScopeMenuOpen } from "../../ts/stores.svelte";
     import { onDestroy } from 'svelte';
     import { ChatComposerState, chatScreenState, type SubmittedChatComposer } from '../../ts/ui/chatScreenState.svelte';
@@ -74,6 +74,7 @@
     import type { ChatViewportHandle } from '../../ts/chatViewport';
 
     import ChatScreenshotDialog from './ChatScreenshotDialog.svelte'
+    import { chatSearchUi, openChatSearch, provideChatSearchViewport } from 'src/ts/chatSearch/chatSearchUi.svelte'
     import ChatScreenshotCaptureSurface from './ChatScreenshotCaptureSurface.svelte';
     import {
         snapshotChatParserDatabase,
@@ -139,6 +140,9 @@
     let showNewMessageButton = $state(false)
     let chatsInstance: ChatViewportHandle | undefined = $state()
     let isScrollingToMessage = $state(false)
+    $effect(() => {
+        if (chatsInstance) return provideChatSearchViewport(chatsInstance)
+    })
     let { openChatList = $bindable(false), customStyle = '' }: Props = $props();
     const persistentRuntime = getPersistentDataRuntime()
     const selectedConversationOperations = createSelectedConversationOperations({
@@ -1987,6 +1991,16 @@
                             }}>
                                 <DatabaseIcon />
                                 <span class="ml-2">{language.chatList}</span>
+                            </div>
+                        {/if}
+
+                        {#if chatSearchUi.available}
+                            <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
+                                openMenu = false
+                                openChatSearch()
+                            }}>
+                                <SearchIcon />
+                                <span class="ml-2">{language.search}</span>
                             </div>
                         {/if}
 

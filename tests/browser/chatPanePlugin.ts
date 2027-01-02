@@ -12,7 +12,7 @@ export function chatPaneBoundaries(): Plugin {
             const fixture = (file: string) => resolve(import.meta.dirname, file).replaceAll('\\', '/')
             if (source.endsWith('/DefaultChatScreen.svelte')) return fixture('ChatPaneContent.svelte')
             if (source.endsWith('/SideBarArrow.svelte')) return fixture('ChatPaneArrow.svelte')
-            if (source.endsWith('/ChatWindowLayer.svelte')) return null
+            if (/\/(ChatWindowLayer|chatSearchUi)\.svelte$/.test(source)) return null
             if (/(^|\/)(stores\.svelte|util|lang|modalNavigation)$/.test(source.replaceAll('\\', '/'))) return stubbed(this, fixture('chatPaneAdapters.ts'), source, importer!, options)
             if (source.endsWith('.svelte')) return fixture('Empty.svelte')
             return null

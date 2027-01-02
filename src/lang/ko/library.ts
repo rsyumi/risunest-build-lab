@@ -157,6 +157,16 @@ export const library = {
         noMatch: "검색 결과가 없습니다.",
         showMore: "더 보기 ({0}개)",
     },
+    chatSearch: {
+        messageCount: "메시지 {0}개",
+        replaceCount: "{0}개 바꾸기",
+        previous: "이전 결과",
+        next: "다음 결과",
+        results: "결과 목록",
+        resize: "너비 조정",
+        searchFailed: "검색하지 못했습니다.",
+        replaceFailed: "바꾸지 못했습니다. 다시 시도해주세요.",
+    },
     toggleEditor: {
         view: "커스텀 토글 보기",
         raw: "원문",

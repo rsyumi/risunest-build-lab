@@ -1669,6 +1669,7 @@ export const languageKorean = {
         loadout: "로드아웃",
         "reroll": "재생성",
         "unreroll": "재생성 취소",
+        "chatSearch": "채팅 검색",
         "translate": "번역",
         "remove": "제거",
         "edit": "편집",

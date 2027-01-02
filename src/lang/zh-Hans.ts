@@ -1717,6 +1717,7 @@ export const languageChinese = {
         loadout: "配置方案",
         "reroll": "重新生成",
         "unreroll": "撤销重新生成",
+        "chatSearch": "搜索聊天",
         "translate": "翻译",
         "remove": "移除",
         "edit": "编辑",

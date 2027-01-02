@@ -1717,6 +1717,7 @@ export const languageVietnamese = {
         loadout: "Bộ cấu hình",
         "reroll": "Tạo lại (Reroll)",
         "unreroll": "Hoàn tác tạo lại",
+        "chatSearch": "Tìm trong cuộc trò chuyện",
         "translate": "Dịch",
         "remove": "Xóa",
         "edit": "Chỉnh sửa",

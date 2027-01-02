@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } fro
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { alertNormal } from 'src/ts/alert'
 import type { character, Message } from 'src/ts/storage/database.svelte'
+import type { ChatViewportJumpOptions } from 'src/ts/chatViewport'
 import { chatScreenState } from 'src/ts/ui/chatScreenState.svelte'
 import { ActiveConversationSession } from 'src/ts/storage/activeConversationSession'
 import { createCatalogCharacterStub } from 'src/ts/storage/workingSetCatalog'
@@ -158,9 +159,9 @@ interface HarnessInstance {
     setImage(image: string): void
     switchCharacter(character: character, messages: Message[]): void
     switchCharacterAndSource(character: character, source: ConversationViewportSource): void
-    jumpTo(index: number, options?: { align?: 'start' | 'center' | 'end'; bottomInset?: number; highlight?: boolean }): Promise<boolean>
+    jumpTo(index: number, options?: ChatViewportJumpOptions): Promise<boolean>
     jumpToLatestMessage(): Promise<void>
-    jumpToTop(): Promise<boolean>
+    jumpToTop(options?: ChatViewportJumpOptions): Promise<boolean>
     jumpToBottom(): Promise<boolean>
     navigateMessage(direction: 'previous' | 'next', bottomInset?: number): Promise<boolean>
     setViewportSource(source: ConversationViewportSource | null): void
@@ -5419,6 +5420,57 @@ describe('Chats imperative mount lifecycle', () => {
         await expect((mounted as HarnessInstance).jumpTo(90, { highlight: true })).resolves.toBe(true)
         expect(target.querySelector('.ring-2')?.querySelector('[data-message]')?.getAttribute('data-message')).toBe('message-90')
         expect(source.captureResidentRows().length).toBeLessThanOrEqual(64)
+    })
+
+    test('jumps to a place inside a message, and rings the message only where the place has no mark', async () => {
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        const source = makePersistentViewportSource(messages)
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source } })
+        await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-199')).toBe(true))
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        vi.spyOn(scrollParent, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 400, 1_000))
+        const scrollBy = vi.spyOn(scrollParent, 'scrollBy').mockImplementation(() => {})
+        const spotAt = (marked: boolean) => (row: HTMLElement) =>
+            row.querySelector('[data-message="message-90"]') ? { rect: new DOMRect(0, 2_450, 10, 20), marked } : null
+        const ringed = () => [...target.querySelectorAll<HTMLElement>('.ring-2 [data-message]')].map(({ dataset }) => dataset.message)
+        const instance = mounted as HarnessInstance
+
+        await expect(instance.jumpTo(90, { highlight: true, spot: spotAt(true) })).resolves.toBe(true)
+        expect(scrollBy).toHaveBeenLastCalledWith({ top: 2_000, behavior: 'instant' })
+        expect(ringed()).toEqual([])
+        await expect(instance.jumpTo(90, { highlight: true, spot: spotAt(false) })).resolves.toBe(true)
+        expect(ringed()).toEqual(['message-90'])
+        await expect(instance.jumpTo(95, { highlight: true })).resolves.toBe(true)
+        expect(ringed()).toEqual(['message-95'])
+        await expect(instance.jumpTo(90, { highlight: true, spot: spotAt(true) })).resolves.toBe(true)
+        expect(ringed()).toEqual([])
+        await expect(instance.jumpToTop({ spot: () => ({ rect: new DOMRect(0, 950, 10, 20), marked: true }) })).resolves.toBe(true)
+        expect(scrollBy).toHaveBeenLastCalledWith({ top: 500, behavior: 'instant' })
+    })
+
+    test.each([false, true])('goes to a place inside the first message once it is drawn, unless the user scrolls first (%s)', async (scrolls) => {
+        const messages = [makeMessage(0)]
+        let draw!: () => void
+        const drawn = new Promise<void>((resolve) => { draw = resolve })
+        mounted = mount(ChatsHarness, { target, props: {
+            initialMessages: messages, initialCharacter: makeCharacter(messages),
+            acquireConversationStartParserLease: async () => { await drawn; return null },
+        } })
+        await vi.waitFor(() => expect(probeElements(target)).toHaveLength(1))
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        vi.spyOn(scrollParent, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 400, 1_000))
+        const scrollBy = vi.spyOn(scrollParent, 'scrollBy').mockImplementation(() => {})
+        const scrollIntoView = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+        const jump = (mounted as HarnessInstance).jumpToTop({
+            spot: () => conversationStartProbe(target) ? { rect: new DOMRect(0, 950, 10, 20), marked: true } : null,
+        })
+        await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+        await domSettled()
+        if (scrolls) scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+        draw()
+        await expect(jump).resolves.toBe(!scrolls)
+        expect(conversationStartProbe(target)).not.toBeNull()
+        expect(scrollBy.mock.calls).toEqual(scrolls ? [] : [[{ top: 500, behavior: 'instant' }]])
     })
 
     test('reports scrolling by the user but not its own position changes', async () => {

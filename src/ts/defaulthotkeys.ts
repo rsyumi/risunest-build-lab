@@ -142,5 +142,10 @@ export const defaultHotkeys: Hotkey[] = [
         key: 'o',
         ctrl: true,
         action: 'loadout'
+    },
+    {
+        key: 'f',
+        ctrl: true,
+        action: 'chatSearch'
     }
 ]

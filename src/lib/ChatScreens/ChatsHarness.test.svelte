@@ -113,8 +113,8 @@
         return chats?.jumpToLatestMessage() ?? Promise.resolve()
     }
 
-    export function jumpToTop() {
-        return chats?.jumpToTop() ?? Promise.resolve(false)
+    export function jumpToTop(options?: ChatViewportJumpOptions) {
+        return chats?.jumpToTop(options) ?? Promise.resolve(false)
     }
 
     export function jumpToBottom() {

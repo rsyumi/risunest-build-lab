@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { PromptItem } from './prompt'
 import {
     blockMatches, buildMatcher, findRanges, matchLine, replaceAllInBlocks, replaceOneInBlock, searchFields, undoWrites,
-    type PromptSearchMatcher,
 } from './promptSearch'
+import type { TextSearchMatcher } from '../textSearch'
 
 const ready = (query: string, options = { matchCase: false, regex: false }) => {
     const matcher = buildMatcher(query, options)
@@ -11,7 +11,7 @@ const ready = (query: string, options = { matchCase: false, regex: false }) => {
     return matcher
 }
 const regex = (query: string, matchCase = false) => ready(query, { matchCase, regex: true })
-const texts = (text: string, matcher: Extract<PromptSearchMatcher, { kind: 'ready' }>) =>
+const texts = (text: string, matcher: Extract<TextSearchMatcher, { kind: 'ready' }>) =>
     findRanges(text, matcher.pattern).map(range => text.slice(range.start, range.end))
 
 describe('fields', () => {
@@ -126,7 +126,7 @@ describe('replacing', () => {
     })
 
     it('records only the matches whose text changes, however they are spread over fields', () => {
-        const written = (blocks: PromptItem[], matcher: Extract<PromptSearchMatcher, { kind: 'ready' }>, replacement: string) =>
+        const written = (blocks: PromptItem[], matcher: Extract<TextSearchMatcher, { kind: 'ready' }>, replacement: string) =>
             replaceAllInBlocks(blocks, matcher, replacement).flatMap(change => change.written.map(range => change.after.slice(range.start, range.end) + '@' + range.start))
         expect(written([block('foo Foo')], ready('foo'), 'Foo')).toEqual(['Foo@0'])
         expect(written([block('Foo foo')], ready('foo'), 'Foo')).toEqual(['Foo@4'])

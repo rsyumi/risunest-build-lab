@@ -17559,8 +17559,8 @@
     {
       "path": "src-tauri/src/persistent_store/device_store.rs",
       "mode": "100644",
-      "bytes": 24906,
-      "sha256": "81de8cff838730aa47dfd0f303e6a87527532edb26cf5406568763fda11f0311"
+      "bytes": 24937,
+      "sha256": "cae46b6953fd7eef19fdb1fedb5fb93d07d923f79010bead435e699fd4ba235b"
     },
     {
       "path": "src-tauri/src/persistent_store/device_store/claim_sessions.rs",
@@ -17625,8 +17625,8 @@
     {
       "path": "src-tauri/src/persistent_store/device_store/tests.rs",
       "mode": "100644",
-      "bytes": 73924,
-      "sha256": "fa24acb9a5e8c3751519b46119ec7184660fefe9bd6a8a00a844a00296a49333"
+      "bytes": 73963,
+      "sha256": "336758c13f87257321d7d5d790ad96daea04306020cb939463ffc2c34f53173f"
     },
     {
       "path": "src-tauri/src/persistent_store/duplicate_chat.rs",
@@ -19191,8 +19191,8 @@
     {
       "path": "src/lang/de.ts",
       "mode": "100644",
-      "bytes": 159916,
-      "sha256": "02468ac3155a47a91820fb299ac98c0db9047eed2f52df0d0be6eb55e0724b84"
+      "bytes": 159958,
+      "sha256": "eb7840e58a0a0a05324975b9e50f425540094ea3a4222d0386b9966056f5f053"
     },
     {
       "path": "src/lang/de/dialogs.ts",
@@ -19233,8 +19233,8 @@
     {
       "path": "src/lang/de/library.ts",
       "mode": "100644",
-      "bytes": 18440,
-      "sha256": "37f86e29bff84c50bccd83e1f0c0cfbd5e7879f01f44a97acf610d928fce642d"
+      "bytes": 18831,
+      "sha256": "1eced7cdd1948f23f0afb445eb87e255265933d442b6c25dceb3c852adcca23a"
     },
     {
       "path": "src/lang/de/modelSettings.ts",
@@ -19281,8 +19281,8 @@
     {
       "path": "src/lang/en.ts",
       "mode": "100644",
-      "bytes": 137352,
-      "sha256": "5ada1c2bbbd971db43c405b6f027c82b37105105d3eebb9786da5fa75fbfdc88"
+      "bytes": 137387,
+      "sha256": "2c9ab40f2e51d799579f735acc816a73e6f21e6f3894e1c65819c017591251ff"
     },
     {
       "path": "src/lang/en/dialogs.ts",
@@ -19323,8 +19323,8 @@
     {
       "path": "src/lang/en/library.ts",
       "mode": "100644",
-      "bytes": 16044,
-      "sha256": "c6851bb2fae8b73f2faef56c719edd566e5d1d135f2d623897730603fe3ef766"
+      "bytes": 16378,
+      "sha256": "647819965758fc35e1c8e31df5ff03cebe07751df2e440e58986c4c481d8deb6"
     },
     {
       "path": "src/lang/en/modelSettings.ts",
@@ -19365,8 +19365,8 @@
     {
       "path": "src/lang/es.ts",
       "mode": "100644",
-      "bytes": 157267,
-      "sha256": "3f3ed2f7d18b34b235ff0741e5c21c3930500906029294cfe7cd5e763eff319c"
+      "bytes": 157310,
+      "sha256": "ccf8b230d0d50abe037ed07cf8d1a14b12cf4eeae7c69fdcbc96c043bf5f5fde"
     },
     {
       "path": "src/lang/es/dialogs.ts",
@@ -19407,8 +19407,8 @@
     {
       "path": "src/lang/es/library.ts",
       "mode": "100644",
-      "bytes": 17970,
-      "sha256": "3313cdbb6b046131ef6a4e5caa0762dc4ef9db78d77f75cc49b1d408b0abfa8e"
+      "bytes": 18340,
+      "sha256": "89b7a7c19cd4a17b9654074ccc04597605b5c66f3b9b4f78bca0f1c05a387de1"
     },
     {
       "path": "src/lang/es/modelSettings.ts",
@@ -19455,8 +19455,8 @@
     {
       "path": "src/lang/ja.ts",
       "mode": "100644",
-      "bytes": 171786,
-      "sha256": "1195196cee1226adb492b180ee7d8a46c5980cf77a94508f324b7b0de1f34766"
+      "bytes": 171831,
+      "sha256": "94f3494b17f91495cf2c2a376b2c317504027441f6002ad7d4ee9451cd77240f"
     },
     {
       "path": "src/lang/ja/dialogs.ts",
@@ -19497,8 +19497,8 @@
     {
       "path": "src/lang/ja/library.ts",
       "mode": "100644",
-      "bytes": 19968,
-      "sha256": "867dc59f665530823eaf5859e3d411475b19cfb7212129158053ade66e1603db"
+      "bytes": 20366,
+      "sha256": "6406e48a4775f617001dd576fc31029c26748c42f83fb8bf54aa3b0e817d9598"
     },
     {
       "path": "src/lang/ja/modelSettings.ts",
@@ -19539,8 +19539,8 @@
     {
       "path": "src/lang/ko.ts",
       "mode": "100644",
-      "bytes": 158473,
-      "sha256": "1e10f8b9eb44935e347c825d4689e5e137f2e21791922b7d723382e1983b3263"
+      "bytes": 158512,
+      "sha256": "e5b738909341b3780f3e90e988faf3e020b06e62ec7e4ce3dcf76e79069f0f3d"
     },
     {
       "path": "src/lang/ko/dialogs.ts",
@@ -19581,8 +19581,8 @@
     {
       "path": "src/lang/ko/library.ts",
       "mode": "100644",
-      "bytes": 17885,
-      "sha256": "430710240bb8bf44e6ef3125563c6fa3bafb11ff99558bcef981fd9606e3d852"
+      "bytes": 18262,
+      "sha256": "c66782927e6ebcec91442f9a35d84c11cbfc433663baf365de7b80ba6e8cbce4"
     },
     {
       "path": "src/lang/ko/modelSettings.ts",
@@ -19641,8 +19641,8 @@
     {
       "path": "src/lang/vi.ts",
       "mode": "100644",
-      "bytes": 171337,
-      "sha256": "4b13e6f473ab222759894b57298b857e7b83ce93be338ff660c0e3735f52e388"
+      "bytes": 171394,
+      "sha256": "37786ada6f05a787bdb7010324cfad534a3e991788c35ffab93aae413daa828c"
     },
     {
       "path": "src/lang/vi/dialogs.ts",
@@ -19683,8 +19683,8 @@
     {
       "path": "src/lang/vi/library.ts",
       "mode": "100644",
-      "bytes": 19036,
-      "sha256": "cffb402446b4d5cb404be67e6850af04ae0899b6595eedea76f924b39a588955"
+      "bytes": 19446,
+      "sha256": "92b13a027554df13ca8c3a7834afa55505ab33933bccc383f2ebac1bbc2ed22c"
     },
     {
       "path": "src/lang/vi/modelSettings.ts",
@@ -19725,8 +19725,8 @@
     {
       "path": "src/lang/zh-Hans.ts",
       "mode": "100644",
-      "bytes": 135098,
-      "sha256": "c4f396aa8336612cb22f2eb8865b39dd4083d5f0f4243d7895a6026ae3807cba"
+      "bytes": 135136,
+      "sha256": "29938f6e85ade7753aac855bab86277cffee733e70197c04e25f2af76d4c5fbb"
     },
     {
       "path": "src/lang/zh-Hans/dialogs.ts",
@@ -19767,8 +19767,8 @@
     {
       "path": "src/lang/zh-Hans/library.ts",
       "mode": "100644",
-      "bytes": 16326,
-      "sha256": "b5800cb0c9bfc82e449a3c688648fdb9eee9a14d4356ffcf2b37c298795b2638"
+      "bytes": 16660,
+      "sha256": "e41f47d74d6b6becb46516d7a69dae3c2a547ac23ae0b77b791fd308bc96a846"
     },
     {
       "path": "src/lang/zh-Hans/modelSettings.ts",
@@ -19809,8 +19809,8 @@
     {
       "path": "src/lang/zh-Hant.ts",
       "mode": "100644",
-      "bytes": 137055,
-      "sha256": "d0a57d0995549f9ff6b445576778e9a3f3006f898bb84ad29236917c85f88879"
+      "bytes": 137093,
+      "sha256": "bb2f86c73badfb3e64a26e2b2f8dce4e79f836405f315b01302458c536185be1"
     },
     {
       "path": "src/lang/zh-Hant/dialogs.ts",
@@ -19851,8 +19851,8 @@
     {
       "path": "src/lang/zh-Hant/library.ts",
       "mode": "100644",
-      "bytes": 16340,
-      "sha256": "04caecbdad0e02273b8bfc2a310c2a75c3e8b2d8a40fc2d0d2613eee98bc4f05"
+      "bytes": 16680,
+      "sha256": "cd236269ed44dbdb2e5876bc20ce0c65566bef12cdbac31db2ec956c75105e4e"
     },
     {
       "path": "src/lang/zh-Hant/modelSettings.ts",
@@ -20085,8 +20085,8 @@
     {
       "path": "src/lib/ChatScreens/ChatScreen.svelte",
       "mode": "100644",
-      "bytes": 7893,
-      "sha256": "70e63ab0b4920cbaa262bb89b460d56c51edfde6c4ff2654f329eb867e2c644d"
+      "bytes": 8613,
+      "sha256": "5dfb062060ee6701bbb50461ff2af295d215949789f3f75aa107672369755394"
     },
     {
       "path": "src/lib/ChatScreens/ChatScreenshotCaptureSurface.svelte",
@@ -20125,6 +20125,30 @@
       "sha256": "20a60a2d631e71f0e90da037be55fb5c474c203610c0d44612bf13f576ea775b"
     },
     {
+      "path": "src/lib/ChatScreens/ChatSearchCheck.svelte",
+      "mode": "100644",
+      "bytes": 1368,
+      "sha256": "89c3d93d680280ca7363dce4c316115d4f3d5b464eee86d4efb54363abd54023"
+    },
+    {
+      "path": "src/lib/ChatScreens/ChatSearchPanel.svelte",
+      "mode": "100644",
+      "bytes": 16348,
+      "sha256": "52d3c8252d6dd1e6d1a848531c4405e8a1db5c8a7162b5805c2910b08aa54a06"
+    },
+    {
+      "path": "src/lib/ChatScreens/ChatSearchPanel.svelte.test.ts",
+      "mode": "100644",
+      "bytes": 13430,
+      "sha256": "1f36af466599bc3e779e86e23959dc15e814283e797867bc2a6d61962af81891"
+    },
+    {
+      "path": "src/lib/ChatScreens/ChatSearchResults.svelte",
+      "mode": "100644",
+      "bytes": 9840,
+      "sha256": "83739d9b1258913f4134ce19709051ff1c152eb67cf9c489173bd8935a0dc247"
+    },
+    {
       "path": "src/lib/ChatScreens/ChatWindowLayer.svelte",
       "mode": "100644",
       "bytes": 1496,
@@ -20157,20 +20181,20 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 225981,
-      "sha256": "03dace95eae24c5e100e5d86847b298d58046ece4f9ad8e781c85b4339837a54"
+      "bytes": 227042,
+      "sha256": "59c22fde2b2ea072b2cc619923b1decf5d847a6e8a83d3828e0eb8399a8b398b"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 364917,
-      "sha256": "139dab8ac6a7392415bb5ac18a0260bce35a741ef3a7e9d73051064cda399555"
+      "bytes": 368602,
+      "sha256": "40df342be6e51457aaedb83a67e585078d42aff3ee849ac6eb59084807ca91f0"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
       "mode": "100644",
-      "bytes": 5204,
-      "sha256": "5f74b0107b18924aff852d7a1e01475a2ff3970794fae275216389464618e1b3"
+      "bytes": 5244,
+      "sha256": "aad0773a880ca3afd5fbaeb844a0b6a30512ffedf16a1af5638f7a85224a6a2f"
     },
     {
       "path": "src/lib/ChatScreens/ChatsRegexHarness.test.svelte",
@@ -20187,8 +20211,8 @@
     {
       "path": "src/lib/ChatScreens/DefaultChatScreen.svelte",
       "mode": "100644",
-      "bytes": 113972,
-      "sha256": "20b03b204e8ef49d204e0aef84a2aadf527522beb70befd83c9204b78564a376"
+      "bytes": 114704,
+      "sha256": "23df9d7a454e9fe9a47ba615c1ea5374e82dc46144f6b11dc65a005060684530"
     },
     {
       "path": "src/lib/ChatScreens/DefaultChatScreen.svelte.test.ts",
@@ -23253,14 +23277,14 @@
     {
       "path": "src/risunestAurora.css",
       "mode": "100644",
-      "bytes": 16258,
-      "sha256": "a33d4a6d48186007689a05846f17111ca782eaac88f7821791b69f7ee7823ac7"
+      "bytes": 16556,
+      "sha256": "ba5486cd0d7d657e497323df2cdc3ef1261931f12b6efa727d6fb52c3f69c0a8"
     },
     {
       "path": "src/styles.css",
       "mode": "100644",
-      "bytes": 72671,
-      "sha256": "5ffd5ddd1370b2af7a67e0aca4047fb144f6ca2580b98d2556b9dda80e8b7eff"
+      "bytes": 73324,
+      "sha256": "91a5c8d58aa169a6a6c637354b79ab67834b6f9065fac961cd363e6c8f72defd"
     },
     {
       "path": "src/ts/3d/threeload.ts",
@@ -23737,6 +23761,102 @@
       "sha256": "994ff4678d3c0b9d1a375a9417095eebee885e4438c8e0587704672c9e3ee5c6"
     },
     {
+      "path": "src/ts/chatSearch/chatSearch.svelte.ts",
+      "mode": "100644",
+      "bytes": 17520,
+      "sha256": "1d65e17b7c7a76028c7f6d89f04c8a83da4242765ec6e4cc6cd8cba44bfb9a62"
+    },
+    {
+      "path": "src/ts/chatSearch/chatSearch.test.ts",
+      "mode": "100644",
+      "bytes": 14063,
+      "sha256": "f3e92da24d012ad477b09ac087207f7711e8353e52cce7f8202803ed8371f241"
+    },
+    {
+      "path": "src/ts/chatSearch/chatSearchHost.test.ts",
+      "mode": "100644",
+      "bytes": 3858,
+      "sha256": "b0c102c318f2bb6a1d7f67dc65b2b62f300d2e81f1e683ebe771118992507533"
+    },
+    {
+      "path": "src/ts/chatSearch/chatSearchHost.testSupport.ts",
+      "mode": "100644",
+      "bytes": 1733,
+      "sha256": "98c13f131cfb2e19967b16b401aa1bfbe101d6f2e029f83a9a18edcc090e4f70"
+    },
+    {
+      "path": "src/ts/chatSearch/chatSearchHost.ts",
+      "mode": "100644",
+      "bytes": 5568,
+      "sha256": "a7e5e87fd243f4fd9650d91669a7cbd85e2084b64ba8a506e281c5a4746b4828"
+    },
+    {
+      "path": "src/ts/chatSearch/chatSearchUi.svelte.ts",
+      "mode": "100644",
+      "bytes": 1442,
+      "sha256": "f16bdb5769ae4e9ed0e5614f5a560cd537dc8961c4f06a1dbe144518e18e8760"
+    },
+    {
+      "path": "src/ts/chatSearch/chatSearchUi.test.ts",
+      "mode": "100644",
+      "bytes": 2539,
+      "sha256": "12eb7e034ea3d3524e0597cb7cad562c515180ebe5666f31e83cd00c37ddb361"
+    },
+    {
+      "path": "src/ts/chatSearch/conversation.test.ts",
+      "mode": "100644",
+      "bytes": 4671,
+      "sha256": "40a28585793850d77277810399632b5b666c70e9faba1a3271374dc25a2592a2"
+    },
+    {
+      "path": "src/ts/chatSearch/conversationTexts.ts",
+      "mode": "100644",
+      "bytes": 2323,
+      "sha256": "346c0cc1b2d4fb11b42c4895345363b1dfdd2827006e85f461250ba88ecc24b9"
+    },
+    {
+      "path": "src/ts/chatSearch/matchMarks.ts",
+      "mode": "100644",
+      "bytes": 3735,
+      "sha256": "08f8e52bec932be7da7348596697bd54989264432f8aea1d56e41b62a9616f26"
+    },
+    {
+      "path": "src/ts/chatSearch/matches.test.ts",
+      "mode": "100644",
+      "bytes": 5946,
+      "sha256": "6f78511549b88ee5f800eac2d63e07bd0a960189221679b47d3efbad2646a7da"
+    },
+    {
+      "path": "src/ts/chatSearch/matches.ts",
+      "mode": "100644",
+      "bytes": 10094,
+      "sha256": "9b6e093826ec413ed9e0e435450041762b856fc76b425bc13ffc79c8bbc1f1d3"
+    },
+    {
+      "path": "src/ts/chatSearch/messageTextEdits.ts",
+      "mode": "100644",
+      "bytes": 2943,
+      "sha256": "afd2b7a6e19c3f9959a5e478ecb797f3835782dc19e5d89192cd6265e74d6d76"
+    },
+    {
+      "path": "src/ts/chatSearch/panelWidth.ts",
+      "mode": "100644",
+      "bytes": 1025,
+      "sha256": "c77ea7ac56e00f3318a8a93d5769683217e017d84d84ea0ab3bce6d3515cb61c"
+    },
+    {
+      "path": "src/ts/chatSearch/renderedMatches.test.ts",
+      "mode": "100644",
+      "bytes": 2184,
+      "sha256": "15f85dd571ea5568c21165139ca5398068db0a9dcf20acfdb2712c481e036dd8"
+    },
+    {
+      "path": "src/ts/chatSearch/renderedMatches.ts",
+      "mode": "100644",
+      "bytes": 4992,
+      "sha256": "17ac4ec8669245a12e1cdb5e0876ffc4966575f59539f3d5281fa290347266a1"
+    },
+    {
       "path": "src/ts/chatViewport.test.ts",
       "mode": "100644",
       "bytes": 15660,
@@ -23745,8 +23865,8 @@
     {
       "path": "src/ts/chatViewport.ts",
       "mode": "100644",
-      "bytes": 15279,
-      "sha256": "bb8b2f063998e87007bf2626c55132b6130729fffc61aad5cbba09df0a81ca0e"
+      "bytes": 15501,
+      "sha256": "82d0563c46ef1dd35c57f7becc365f0838cc3873c9fa4ed2ddbed9c211387dbc"
     },
     {
       "path": "src/ts/chatViewportDom.ts",
@@ -23883,8 +24003,8 @@
     {
       "path": "src/ts/defaulthotkeys.ts",
       "mode": "100644",
-      "bytes": 2280,
-      "sha256": "925bfa2b9d81f06e9074ecfb33d15fa9612515107ef7a326ff7bdb8a42864416"
+      "bytes": 2360,
+      "sha256": "30f33ec2cdcb1efec8770c2814cde1f2f97a5cf0d4831db161921792ae80db4a"
     },
     {
       "path": "src/ts/desktopNotifications.test.ts",
@@ -24615,14 +24735,14 @@
     {
       "path": "src/ts/hotkey.test.ts",
       "mode": "100644",
-      "bytes": 22251,
-      "sha256": "b6de9648612c77c94e10df89ce6081f35716e7951f1ba885870742cf192e6ca1"
+      "bytes": 23530,
+      "sha256": "dc377ee6bc3fa01d36807cd7720ea29f2676f043c1f75eb746499047d479ff6c"
     },
     {
       "path": "src/ts/hotkey.ts",
       "mode": "100644",
-      "bytes": 15869,
-      "sha256": "fceba4847ecbf2ca415c5d9b7f7580005caef33f5dbcdad060f7027cbc005890"
+      "bytes": 16072,
+      "sha256": "0470a1ff8ead505f12f8b5ae0dc4c031c7843c5d742d3c22c937211529c6aa96"
     },
     {
       "path": "src/ts/hotkeyModifier.test.ts",
@@ -27969,14 +28089,14 @@
     {
       "path": "src/ts/process/promptSearch.test.ts",
       "mode": "100644",
-      "bytes": 9483,
-      "sha256": "d0cdd354f877c6cb562a9ef3ca34700f67cac0f64ae2949859c1ba0a1dbe1ab8"
+      "bytes": 9504,
+      "sha256": "b33543165804349c97cff7615c116d3e3efc5de7dd4064dd500413748191bd69"
     },
     {
       "path": "src/ts/process/promptSearch.ts",
       "mode": "100644",
-      "bytes": 9720,
-      "sha256": "d7ef273832f69aea2fde73c7756a2ef08bb2a85124549be6321d4e95c4c37378"
+      "bytes": 4339,
+      "sha256": "7b9ead21f4a500b50f53939be2aa541259878572a2b775e6e0375c92fdbd59e6"
     },
     {
       "path": "src/ts/process/regexExecutionPlan.test.ts",
@@ -29787,8 +29907,8 @@
     {
       "path": "src/ts/storage/deviceMarkers.ts",
       "mode": "100644",
-      "bytes": 6801,
-      "sha256": "3575aa18a3f192abc69251a1167f0333187af335c69fadef45a22c5e77c18e5b"
+      "bytes": 6832,
+      "sha256": "ab6d4376a75d9fb6147cd0bfed6c774a681f27a7a606d7de7fbda1338792eab9"
     },
     {
       "path": "src/ts/storage/deviceSettings.test.ts",
@@ -32569,6 +32689,12 @@
       "sha256": "2a2822409d54f80ddfcbf581f685d38207cce4c9a2be30b0b05fc511ffff08bf"
     },
     {
+      "path": "src/ts/textSearch.ts",
+      "mode": "100644",
+      "bytes": 5811,
+      "sha256": "2248b37ea12b8c6f972c5cae1fb90badc5c6081d72ea753e615db12f8037ea51"
+    },
+    {
       "path": "src/ts/toggleBindings.test.ts",
       "mode": "100644",
       "bytes": 3886,
@@ -33177,8 +33303,8 @@
     {
       "path": "tests/browser/chatPanePlugin.ts",
       "mode": "100644",
-      "bytes": 1253,
-      "sha256": "a2c65dc741026b453c7cade32b76eb3a2d0c04ed90f355f5add24c2ac6173e8d"
+      "bytes": 1267,
+      "sha256": "4e2e85a72b13c9aa448f09c1340ac5c9b728c19b7a7f04ec7f37a34b62aef9ac"
     },
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
@@ -38614,8 +38740,8 @@
     {
       "path": "translations/ko.json",
       "mode": "100644",
-      "bytes": 316254,
-      "sha256": "05247ae9b9fb26a7f76a9b22fa4a9139c02501869f1cb4a905a51d5617eba565",
+      "bytes": 316896,
+      "sha256": "1c9156312ca0d0c514033cf75ec942b0ca9007b2e67671d3009bca248f12b8e2",
       "reason": "outside-build-inputs"
     },
     {
