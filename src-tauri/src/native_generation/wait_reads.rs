@@ -192,9 +192,9 @@ impl OwnEdits<'_> {
 fn invalid() -> StageError { StageError::Invalid(Cow::Borrowed("effect")) }
 
 /// The chat's own note and its link to a note of the root.
-pub(super) type StoredNote = [Option<Value>; 2];
+pub(crate) type StoredNote = [Option<Value>; 2];
 
-pub(super) fn stored_note(conversation: &Value) -> StoredNote { ["note", "authorNotePreset"].map(|field| conversation.get(field).cloned()) }
+pub(crate) fn stored_note(conversation: &Value) -> StoredNote { ["note", "authorNotePreset"].map(|field| conversation.get(field).cloned()) }
 
 /// A chat's note with the text it shows, which a link takes from the root.
 #[derive(Default, PartialEq)]

@@ -273,7 +273,7 @@ impl PersistentStore {
         self.script_prepare_variables(target, existence, messages, edits, splices, &[], Some((raw, finish)), None)
     }
 
-    /// Stage all input effects against the revision seen by the trigger and Lua listeners.
+    /// Stage all input effects against `expected_revision`, which supplied the values the note and records replace.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn script_prepare_with_note(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)],
@@ -441,9 +441,12 @@ impl PersistentStore {
         let device = self.device_store()?.connection();
         let pending: bool = device.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [request], |row| row.get(0))?;
         if let Some((digest, revision)) = receipt {
-            if expected_digest.is_some_and(|expected| expected != digest) || expected_revision.checked_add(1) != Some(revision) {
-                return Ok(Resolution::Unresolved(RecoveryIssue::Integrity));
-            }
+            let issued = match expected_digest {
+                Some(expected) => expected == digest && expected_revision.checked_add(1) == Some(revision),
+                // What a script of the input made can have been stored on the commits of other writers.
+                None => revision > expected_revision,
+            };
+            if !issued { return Ok(Resolution::Unresolved(RecoveryIssue::Integrity)); }
             if !pending { return Ok(Resolution::Committed(revision)); }
         }
         if pending {

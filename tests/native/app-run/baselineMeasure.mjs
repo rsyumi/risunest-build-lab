@@ -220,8 +220,7 @@ export class Run {
         this.scene = chats[chat] ?? tasks[chat].scene
         this.task = tasks[chat]?.run ?? this.chat
         this.result = { line: line.name, run, sends: [], memory: {} }
-        // The name of a profile is cut to 30 characters, so the run stands first.
-        const id = `${run}${attempt}-${line.name}-${chat}`.toLowerCase()
+        const id = `${line.name}-${chat}-${run}${attempt}`.toLowerCase()
         this.app = makeApp({ binary: line.binary, profile: `agent-bl-${id}`.slice(0, 30), output: join(output, id), quiet: true })
         this.s = new SessionType(this.app, line.route)
     }
@@ -277,12 +276,12 @@ export class Run {
             await delay(this.app.sampleMs ?? 300)
         }
     }
-    noted(usage) { for (const [name, { mb, rssMb = 0 }] of Object.entries(usage)) { this.peak[name] = Math.max(this.peak[name] ?? 0, round(mb)); if (rssMb) this.peak[`${name}Rss`] = Math.max(this.peak[`${name}Rss`] ?? 0, round(rssMb)) } }
+    noted(usage) { for (const [name, { mb }] of Object.entries(usage)) this.peak[name] = Math.max(this.peak[name] ?? 0, round(mb)) }
     async memory(name, waitMs = 0) {
         await delay(waitMs)
         const usage = await this.app.usage()
         if (this.peak) this.noted(usage)
-        this.result.memory[name] = Object.fromEntries(Object.entries(usage).map(([process, { mb, ...others }]) => [process, { mb: round(mb), ...Object.fromEntries(['pssMb', 'rssMb', 'topMb'].filter(key => others[key] !== undefined).map(key => [key, round(others[key])])) }]))
+        this.result.memory[name] = Object.fromEntries(Object.entries(usage).map(([process, { mb, pssMb }]) => [process, { mb: round(mb), ...(pssMb === undefined ? {} : { pssMb: round(pssMb) }) }]))
         return { at: Date.now(), usage }
     }
 
@@ -304,7 +303,7 @@ export class Run {
     async send({ question, token, label, parts, delayMs, shown }) {
         const { s, app } = this, before = s.provider.requests.length, wrong = []
         s.plans.push({ parts, delayMs })
-        if (this.options.trace) await app.evaluate('__calls.splice(0, __calls.length, ...__calls.filter(call => call[2] === undefined))')
+        if (this.options.trace) await app.evaluate('__calls.length = 0')
         await app.evaluate((scene, value) => __scene.begin(scene, value), 'send', { question, token, label, shown })
         const request = await until(() => s.main().find(({ text }) => text.includes(token)), 'the request', 180_000)
         await until(() => request.finished, 'the end of the answer', 120_000)
@@ -372,26 +371,8 @@ export class Run {
             result.again.push(await this.open(`${reply.label}[^]*${reply.shown}`))
             await delay(1_500)
         }
-        if (scene.rings) {
-            await this.press(button(scene))
-            await this.memory('pressed')
-            await this.memory('rested', 30_000)
-        }
         // Only where the driver can ask the page for it.
         if (this.app.collectGarbage) { await this.app.collectGarbage(); await this.memory('collected', 2_000) }
-    }
-
-    /** An answer with a button of the card, and five presses of it. */
-    async press(asked) {
-        const { result } = this
-        result.ringing = await this.send(asked)
-        result.buttons = []
-        await delay(3_000)
-        for (let turn = 1; turn <= 5; turn++) {
-            const { gaps, ms } = await this.take('press', { selector: '[risu-btn="ring"]', shown: `rung ${turn}` })
-            result.buttons.push({ ms, blocked: blockedIn(gaps) })
-            await delay(1_500)
-        }
     }
 
     async whole() {
@@ -403,7 +384,6 @@ export class Run {
         } catch (error) {
             result.error = told(error).split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
             await app.screenshot('error').catch(() => {})
-            if (this.options.trace) result.calls = await app.evaluate('__calls').catch(() => undefined)
         }
         this.done = true
         await this.sampling?.catch(error => { result.error ??= `memory: ${error.message}` })
@@ -439,10 +419,10 @@ async function starts() {
 }
 
 /** Twenty screens upwards at a steady pace in two chats. */
-async function readings(names = ['long', 'rules']) {
+async function readings() {
     const { app, result } = this
     result.readings = {}
-    for (const name of names) {
+    for (const name of ['long', 'rules']) {
         const scene = chats[name]
         await this.open(scene.final, scene)
         await delay(3_000)
@@ -457,7 +437,6 @@ async function readings(names = ['long', 'rules']) {
         await until(() => app.evaluate(() => __scene.whole()), 'the messages after the last turn', 30_000)
         const { gaps, holes, first } = await app.evaluate(() => __scene.haveRead())
         result.readings[name] = { ms: Date.now() - from, messages: scene.count - 1 - first, blocked: blockedIn(gaps), holes: blockedIn(holes) }
-        await this.memory(`read ${name}`)
         await this.away()
     }
 }
@@ -523,7 +502,6 @@ const tasks = {
     written: { scene: { more: () => Object.values(written).map(({ card }) => card), preset: chats.rules.preset }, run: opensWritten },
     start: { scene: library, run: starts },
     reading: { scene: { more: () => chats.rules.more(), preset: chats.rules.preset }, run: readings },
-    luareading: { scene: { more: () => [...chats.usual.more(), ...chats.luacard.more()], preset: chats.usual.preset }, run() { return readings.call(this, ['usual', 'luacard']) } },
     acts: { scene: chats.usual, run: acts },
 }
 

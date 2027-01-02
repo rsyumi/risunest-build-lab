@@ -1,5 +1,5 @@
 use super::access::{ChargedText, Error, HistoryRows, OutputReservation, ReadResult};
-use risunest_native_lua_experimental::{HistoryEvent, HistorySink, Limits, ValueLimits};
+use risunest_lua_engine::{HistoryEvent, HistorySink, Limits, ValueLimits};
 use risunest_ir::{Budget, Charge, OwnedVec};
 use serde_json::Value;
 

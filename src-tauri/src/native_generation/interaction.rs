@@ -27,8 +27,9 @@ use super::{
     trigger_similarity::Search,
     triggers,
     wait_reads::{after_edits, follows, global_variables, globals, ir, message_edits, moved_history, put_note, put_persona, put_record,
-        record_effect, record_units, replace_observed, rewritten, stored_note, variable, Globals, Note, RecordFence, StoredNote},
+        record_effect, record_units, replace_observed, rewritten, variable, Globals, Note, RecordFence},
 };
+pub(crate) use super::wait_reads::{stored_note, StoredNote};
 use crate::native_script::input::failure_name;
 use crate::native_script::input_host::{self, Finish};
 use crate::native_script::cloned_field;
@@ -464,9 +465,7 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
         view.close()?;
         rows::Changes::default()
     };
-    let note = segment.note.as_ref()
-        .filter(|(note, before)| *before == current_note || (before[0].as_ref() != Some(note) && scripted(&run.target.conversation_id, &current_note)))
-        .map(|(note, _)| note);
+    let note = kept_note(&run.target.conversation_id, segment.note.as_ref(), &current_note);
     let staged = store.script_prepare_with_note(target, &run.existence, segment.rows.as_ref().map(|_| &fence), &changes.edits, &changes.splices,
         &segment.variables, note, &records, revision)?;
     let Some(attempt) = staged.attempt else { return Ok(None) };
@@ -498,6 +497,12 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
             Err(error)
         }
     }
+}
+
+/// The note a script wrote, unless the chat's `current` one is neither the one it was written over nor another run's.
+pub(crate) fn kept_note<'a>(conversation_id: &str, written: Option<&'a (Value, StoredNote)>, current: &StoredNote) -> Option<&'a Value> {
+    written.filter(|(note, before)| before == current || (before[0].as_ref() != Some(note) && scripted(conversation_id, current)))
+        .map(|(note, _)| note)
 }
 
 /// Whether another run stored the note the chat has now. As in TypeScript, a script writes its own note over that one, but

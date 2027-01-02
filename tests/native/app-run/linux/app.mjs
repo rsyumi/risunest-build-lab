@@ -173,9 +173,8 @@ export class LinuxApp extends AppleApp {
         const page = this.members.find(pid => nameOf(pid).startsWith('WebKitWebProc')), sum = pids => pids.reduce((sum, pid) => {
             const memory = read(pid, 'smaps_rollup'), stat = read(pid, 'stat'), [user = 0, system = 0] = stat.slice(stat.lastIndexOf(')') + 2).split(' ').slice(11, 13).map(Number)
             const mb = name => Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(memory)?.[1] ?? 0) * 1024 / 1e6
-            const top = Number(/^VmHWM:\s+(\d+)/m.exec(read(pid, 'status'))?.[1] ?? 0) * 1024 / 1e6
-            return { mb: sum.mb + mb('Private_Dirty'), pssMb: sum.pssMb + mb('Pss'), topMb: sum.topMb + top, cpuMs: sum.cpuMs + (user + system) * 10 }
-        }, { mb: 0, pssMb: 0, topMb: 0, cpuMs: 0 })
+            return { mb: sum.mb + mb('Private_Dirty'), pssMb: sum.pssMb + mb('Pss'), cpuMs: sum.cpuMs + (user + system) * 10 }
+        }, { mb: 0, pssMb: 0, cpuMs: 0 })
         const written = Number(/^write_bytes: (\d+)/m.exec(read(this.child.pid, 'io'))?.[1] ?? 0) / 1e6
         return { app: { ...sum([this.child.pid]), writtenMb: written }, page: sum([page]), rest: sum(this.members.filter(pid => pid !== page)) }
     }

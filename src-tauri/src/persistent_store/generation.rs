@@ -302,7 +302,7 @@ pub(super) fn record_unit_key(unit: &RecordUnit, character_id: &str, conversatio
     UnitKey::new(&parts).map_err(|_| invalid("invalid-target"))
 }
 
-// Generation compares the live field to the original first. Input fences the entire revision that supplied it.
+// The caller compares the live field to the original first, or fences the entire revision that supplied it.
 pub(super) fn record_mutation(record: &PreparedRecord, character_id: &str, conversation_id: &str) -> StoreResult<Option<UnitMutation>> {
     let key = record_unit_key(&record.unit, character_id, conversation_id)?;
     Ok(memory_mutation(&key, record.original.as_ref(), record.value.as_ref()))

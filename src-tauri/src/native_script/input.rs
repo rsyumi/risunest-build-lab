@@ -3,16 +3,17 @@
 //! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
 //! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
 //! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that wait, loop or need the page,
-//! a model or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
-//! WebView saved, and replaying its request id returns its first reply.
+//! a model or token counts run as an interaction before the same later calls. Each call starts from the revision the
+//! WebView saved. What a script made is stored also when other writers committed meanwhile, unless they changed the
+//! conversation's messages. Replaying a request id returns its first reply.
 
 use crate::cbs_records;
 use crate::native_generation::cbs::{send_model_info, LuaSeed, PluginProvider};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
-use crate::native_generation::interaction::{input_request, rows};
+use crate::native_generation::interaction::{input_request, kept_note, rows, stored_note, StoredNote};
 use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
-use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
+use crate::native_generation::preparation_effects::{preparation_variables, settled, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNoticeSink, ScriptNotice};
 use crate::native_generation::prepare::PREPARATION_LIMITS;
 use crate::native_generation::Patterns;
@@ -23,7 +24,8 @@ use crate::native_tokenizer::GenerationCounter;
 use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::takeover::{TakeoverRequest, WithTakeover};
-use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
+use crate::persistent_store::script_access::{error, same_script_value, ExistenceFence, FrozenAttempt, MessageFence, RecoveryIssue, Resolution, ScriptVariable,
+    Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use crate::render_display_regex::run_limits;
 use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot};
@@ -48,6 +50,8 @@ use tauri::{AppHandle, Manager};
 
 /// The replies a replay can still find.
 const REMEMBERED: usize = 64;
+/// The tries to store what a script made while other writers commit first.
+const COMMITS: u32 = 8;
 const SAYS_NOTHING: &str = "*says nothing*";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -205,13 +209,13 @@ pub(crate) struct Prepared {
     pub trigger: Triggered,
 }
 
-/// What the `input` trigger leaves for the commit: its edit of the rows, its chat variables in the order of their first
-/// write with the last value of each, and its author note.
+/// What the `input` trigger leaves for the commit: its edit of the rows, the chat variables it changed in the order of
+/// their first write with the last value of each, and its author note with the one it was written over.
 #[derive(Debug, Default)]
 pub(crate) struct Triggered {
     pub rows: rows::Changes,
     pub variables: Vec<(String, ScriptVariable)>,
-    pub note: Option<Value>,
+    pub note: Option<(Value, StoredNote)>,
     pub records: Vec<PreparedRecord>,
     pub untold: Untold,
 }
@@ -423,6 +427,12 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     }
     if !triggered.variables.is_empty() {
         let mut state = records.snapshot.history.conversation.get("scriptstate").and_then(Value::as_object).cloned().unwrap_or_default();
+        // A variable left as it was is not a write, so another writer's value stays.
+        triggered.variables.retain(|(name, value)| match (state.get(&format!("${name}")), value) {
+            (None, ScriptVariable::Undefined) => false,
+            (Some(read), ScriptVariable::Value(value)) => !same_script_value(read, value),
+            _ => true,
+        });
         for (name, value) in &triggered.variables {
             let key = format!("${name}");
             match value {
@@ -434,7 +444,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     }
     if let Some(note) = plan.note {
         records.input.conversation.define(Text::from_str("note", budget)?, ir(&note.value, budget)?, budget)?;
-        triggered.note = Some(note.value);
+        triggered.note = Some((note.value, stored_note(&records.snapshot.history.conversation)));
     }
     Ok(triggered)
 }
@@ -645,15 +655,99 @@ fn reply_for(error: StoreError) -> StoreResult<InputReply> {
     Ok(reply)
 }
 
+/// What a stage writes, and the state of the conversation it was made over.
+struct Written {
+    target: Target,
+    revision: i64,
+    existence: ExistenceFence,
+    messages: MessageFence,
+    edits: BTreeMap<i64, Value>,
+    splices: Vec<Splice>,
+    variables: Vec<(String, ScriptVariable)>,
+    note: Option<(Value, StoredNote)>,
+    records: Vec<PreparedRecord>,
+    /// The user row, when no other row changes and it is short enough for the reply.
+    appended: Option<AppendedInput>,
+}
+
+impl Written {
+    /// The commit with the units it changes, or none when nothing changes, over the revision it names: the one the stage
+    /// read, or with `rebased` the present one. A note or record that another writer changed meanwhile stays.
+    fn attempt(&self, store: &PersistentStore, request_id: &str, rebased: bool) -> StoreResult<(i64, Option<(FrozenAttempt, Vec<String>)>)> {
+        let (revision, note, records) = if rebased {
+            let view = store.script_read_view(&self.target)?;
+            let (revision, current) = (view.revision, stored_note(&view.metadata));
+            let records = self.records.iter()
+                .filter_map(|record| view.unit(&self.target, &record.unit).map(|current| settled(record, current)).transpose())
+                .collect::<StoreResult<Vec<_>>>()?;
+            view.close()?;
+            (revision, kept_note(&self.target.conversation_id, self.note.as_ref(), &current), Cow::Owned(records))
+        } else { (self.revision, self.note.as_ref().map(|(note, _)| note), Cow::Borrowed(self.records.as_slice())) };
+        let staged = store.script_prepare_with_note(&self.target, &self.existence, Some(&self.messages), &self.edits, &self.splices,
+            &self.variables, note, &records, revision)?;
+        let Some(attempt) = staged.attempt else { return Ok((revision, None)) };
+        let attempt = attempt.with_request_id(request_id.to_owned())?;
+        let messages = risunest_sync_wire::unit::UnitKey::new(&["messages", &self.target.character_id, &self.target.conversation_id])
+            .map_err(|_| error("invalid-target"))?.as_str().to_owned();
+        let mut affected_unit_keys = if staged.messages_changed { vec![messages] } else { Vec::new() };
+        // The chat variables, author note and record writes.
+        for mutation in attempt.commit.unit_mutations.iter().flatten() {
+            let (UnitMutation::Set { key, .. } | UnitMutation::Delete { key }) = mutation;
+            affected_unit_keys.push(key.as_str().to_owned());
+        }
+        Ok((revision, Some((attempt, affected_unit_keys))))
+    }
+}
+
 /// Keep the entire receipt while the write is in flight. A worker can unwind after reserving the
 /// journal entry, in which case only the original attempt can determine what was stored.
 struct Pending {
-    attempt: FrozenAttempt,
-    appended: Option<AppendedInput>,
-    affected_unit_keys: Vec<String>,
+    request_id: String,
+    written: Written,
+    /// The last commit tried, with the units it changes.
+    attempt: Option<(FrozenAttempt, Vec<String>)>,
     emotions: Vec<(String, String)>,
     untold: Untold,
     lua: InputLua,
+}
+
+impl Pending {
+    /// Stores the stage once, after finding out what became of an earlier try. When another writer commits first, what a
+    /// script made is prepared again on that commit, since the script must not run twice. Without a script the page
+    /// repeats the stage.
+    fn store(&mut self, store: &mut PersistentStore, before_reserve: impl Fn() -> StoreResult<()>) -> StoreResult<InputReply> {
+        let ran = self.lua.text.is_some();
+        let mut left = if ran { COMMITS } else { 1 };
+        let mut outcome = Resolution::NotCommitted;
+        if let Some((attempt, _)) = &self.attempt {
+            outcome = store.script_resolve(attempt)?;
+            left -= 1;
+        }
+        loop {
+            match outcome {
+                Resolution::Committed(revision) => {
+                    let (_, affected_unit_keys) = self.attempt.take().expect("a commit was tried");
+                    return Ok(InputReply::Committed { revision, appended: self.written.appended.take().filter(|_| affected_unit_keys.len() == 1),
+                        affected_unit_keys, emotions: std::mem::take(&mut self.emotions), regex_timeout_notice: self.untold.tell(),
+                        lua: InputLua::default() });
+                }
+                Resolution::NotCommitted if left == 0 => return Ok(stale("revision")),
+                Resolution::NotCommitted => left -= 1,
+                // The replay stores it once the library is free, so the page asks for this request again.
+                Resolution::Unresolved(RecoveryIssue::Busy) => return Err(StoreError::CommitBusy),
+                Resolution::Unresolved(_) => return Err(error("unresolved-commit")),
+            }
+            let tried = match self.written.attempt(store, &self.request_id, ran) {
+                Ok((revision, None)) => return Ok(InputReply::Unchanged { revision, lua: InputLua::default() }),
+                Ok((_, Some(attempt))) => store.script_issue_unprotected(&self.attempt.insert(attempt).0, &self.written.target, &before_reserve),
+                Err(error) => Err(error),
+            };
+            outcome = match tried {
+                Err(StoreError::RevisionConflict { .. }) => Resolution::NotCommitted,
+                tried => tried?,
+            };
+        }
+    }
 }
 
 impl InputLua {
@@ -693,13 +787,13 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     let target = Target { character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
         library_identity: request.library_identity.clone(), binding_authority: request.binding_authority };
     let view = match store.script_read_view(&target) { Ok(view) => view, Err(error) => return reply_for(error) };
-    let (revision, existence, fence) = (view.revision, view.existence.clone(), view.messages.clone());
+    let (revision, existence, messages) = (view.revision, view.existence.clone(), view.messages.clone());
     view.close()?;
     if revision != request.expected_revision { return Ok(stale("revision")); }
     if request.phase == InputPhase::Handlers { return Ok(InputReply::Chained { text: request.text.clone() }); }
     let (prepared, total) = if request.phase == InputPhase::Append {
         let row = json!({ "role": "user", "data": request.text, "time": clock.now_ms() as i64, "name": null, "chatId": new_id() });
-        (Prepared { edits: BTreeMap::new(), row: Some(row), emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() }, fence.count)
+        (Prepared { edits: BTreeMap::new(), row: Some(row), emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() }, messages.count)
     } else {
         let lease = store.acquire_revision(request.expected_revision)?.lease;
         let read = read_records(store, request, &lease, HISTORY_BYTES, budget);
@@ -729,56 +823,29 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
         (prepared, records.total as i64)
     };
     if request.phase == InputPhase::Stopped { return Ok(InputReply::Cancelled { emotions: prepared.emotions }); }
+    let Triggered { rows, variables, note, records, .. } = prepared.trigger;
     // The trigger's edit of the rows, then the user row after the rows it leaves.
-    let only_append = prepared.row.is_some() && prepared.edits.is_empty() && prepared.trigger.rows.is_empty();
+    let only_append = prepared.edits.is_empty() && rows.is_empty();
     let mut edits = prepared.edits;
-    edits.extend(prepared.trigger.rows.edits);
-    let mut splices = prepared.trigger.rows.splices;
+    edits.extend(rows.edits);
+    let mut splices = rows.splices;
     let count = splices.iter().try_fold(total, |count, splice| {
         count.checked_sub(splice.delete_count)?.checked_add(i64::try_from(splice.messages.len()).ok()?)
-    }).ok_or_else(|| crate::persistent_store::script_access::error("invalid-splice"))?;
-    splices.extend(prepared.row.map(|row| Splice { start: count, delete_count: 0, messages: vec![row] }));
-    let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &edits, &splices,
-        &prepared.trigger.variables, prepared.trigger.note.as_ref(), &prepared.trigger.records, request.expected_revision) {
-        Ok(staged) => staged,
-        Err(error) => return reply_for(error),
-    };
-    let Some(attempt) = staged.attempt else { return Ok(InputReply::Unchanged { revision: request.expected_revision, lua: InputLua::default() }) };
-    let attempt = attempt.with_request_id(request.request_id.clone())?;
-    let messages = risunest_sync_wire::unit::UnitKey::new(&["messages", &request.character_id, &request.conversation_id])
-        .map_err(|_| crate::persistent_store::script_access::error("invalid-target"))?.as_str().to_owned();
-    let mut affected_unit_keys = if staged.messages_changed { vec![messages] } else { Vec::new() };
-    // The chat variables, author note and record writes.
-    for mutation in attempt.commit.unit_mutations.iter().flatten() {
-        let (UnitMutation::Set { key, .. } | UnitMutation::Delete { key }) = mutation;
-        affected_unit_keys.push(key.as_str().to_owned());
-    }
-    let before_reserve = || budget.check().map_err(|_| crate::persistent_store::script_access::error("cancelled"));
+    }).ok_or_else(|| error("invalid-splice"))?;
     // Bound the extra text in the replay registry. Larger rows are read back through the usual viewport.
-    let appended = if only_append && affected_unit_keys.len() == 1 {
-        let message = &splices[0].messages[0];
-        message["data"].as_str().filter(|text| text.len() <= 16 * 1024)
-            .map(|_| AppendedInput { index: count, message: message.clone() })
-    } else { None };
-    let pending = Box::new(Pending { attempt, appended, affected_unit_keys, emotions: prepared.emotions,
-        untold: prepared.untold, lua: std::mem::take(lua) });
-    resolve(running, pending, |attempt| store.script_issue_unprotected(attempt, &target, before_reserve))
+    let appended = prepared.row.as_ref().filter(|row| only_append && row["data"].as_str().is_some_and(|text| text.len() <= 16 * 1024))
+        .map(|row| AppendedInput { index: count, message: row.clone() });
+    splices.extend(prepared.row.map(|row| Splice { start: count, delete_count: 0, messages: vec![row] }));
+    commit(store, running, Box::new(Pending { request_id: request.request_id.clone(),
+        written: Written { target, revision, existence, messages, edits, splices, variables, note, records, appended },
+        attempt: None, emotions: prepared.emotions, untold: prepared.untold, lua: std::mem::take(lua) }), budget)
 }
 
-fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&FrozenAttempt) -> StoreResult<Resolution>)
-    -> StoreResult<InputReply> {
+/// Keeps the stage for a replay until it is known to be stored or refused.
+fn commit(store: &mut PersistentStore, running: &mut Running, pending: Box<Pending>, budget: &Budget) -> StoreResult<InputReply> {
     running.state = Some(State::Unresolved(pending));
     let Some(State::Unresolved(pending)) = &mut running.state else { unreachable!() };
-    let reply = match issue(&pending.attempt) {
-        Ok(Resolution::Committed(revision)) => InputReply::Committed { revision, appended: pending.appended.take(),
-            affected_unit_keys: std::mem::take(&mut pending.affected_unit_keys), emotions: std::mem::take(&mut pending.emotions),
-            regex_timeout_notice: pending.untold.tell(), lua: InputLua::default() },
-        Ok(Resolution::NotCommitted) => stale("revision"),
-        // The replay stores it once the library is free, so the page asks for this request again.
-        Ok(Resolution::Unresolved(RecoveryIssue::Busy)) => return Err(StoreError::CommitBusy),
-        Ok(Resolution::Unresolved(_)) => return Err(crate::persistent_store::script_access::error("unresolved-commit")),
-        Err(error) => reply_for(error)?,
-    };
+    let reply = pending.store(store, || budget.check().map_err(|_| error("cancelled"))).or_else(reply_for)?;
     Ok(std::mem::take(&mut pending.lua).finish(reply))
 }
 
@@ -809,7 +876,7 @@ fn begin(request: &InputRequest) -> StoreResult<Begin> {
         let Some(entry) = registry.entries.get_mut(&request.request_id) else { break };
         // A handler offer is consumed once, including after the port is closed or reset.
         if request.phase == InputPhase::Handlers || entry.request != fingerprint(request) {
-            return Err(crate::persistent_store::script_access::error("request-id-integrity"));
+            return Err(error("request-id-integrity"));
         }
         match std::mem::replace(&mut entry.state, State::Running) {
             State::Running => { registry = changed.wait(registry).unwrap_or_else(PoisonError::into_inner); }
@@ -856,22 +923,22 @@ pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, req
     if request.resolve_only && (request.library_identity != store.library_identity()? || request.binding_authority != store.lww_binding_authority()?) {
         return Ok(stale("stale-authority"));
     }
+    let budget = budget(cancel);
     let begun = begin(request)?;
     let mut running = Running { id: &request.request_id, state: None };
     let reply = match begun {
         Begin::Replay(reply) => reply,
-        Begin::Resolve(pending) => resolve(&mut running, pending, |attempt| store.script_resolve(attempt))?,
+        Begin::Resolve(pending) => commit(store, &mut running, pending, &budget)?,
         Begin::Fresh if request.resolve_only => {
             match store.script_input_receipt(&request.request_id, request.expected_revision)? {
                 Resolution::Committed(revision) if request.phase != InputPhase::Trigger => InputReply::Recovered { revision },
                 Resolution::Unresolved(RecoveryIssue::Busy) => return Err(StoreError::CommitBusy),
-                Resolution::Unresolved(_) => return Err(crate::persistent_store::script_access::error("unresolved-commit")),
+                Resolution::Unresolved(_) => return Err(error("unresolved-commit")),
                 // We cannot reconstruct a trigger's transformed text, or rule out a Lua invocation.
                 _ => failed("input-interrupted"),
             }
         }
         Begin::Fresh => {
-            let budget = budget(cancel);
             let mut lua = InputLua::default();
             match run_request(store, request, rng, clock, new_id, &budget, &mut running, &mut lua)? {
                 // Preserve a completed or uncertain commit even if maintenance started while it was being issued.

@@ -604,22 +604,189 @@ fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_appe
     }
 }
 
-#[test]
-fn input_lua_revision_change_after_the_listener_is_terminal() {
-    let (directory, mut store) = lua_card("listenEdit('editInput', function(id, text) return text .. '!' end)");
-    let first = request(&store, "draft");
+/// A random source whose first draw lets another writer commit while the script runs.
+struct Interrupted(Option<Box<dyn FnOnce() + Send>>);
+
+impl Rng for Interrupted {
+    fn random(&mut self) -> Result<f64, risunest_ir::Error> {
+        if let Some(write) = self.0.take() { write(); }
+        Ok(0.25)
+    }
+}
+
+/// An input whose listener is running while `write` commits.
+fn run_during(store: &mut PersistentStore, request: &InputRequest, write: impl FnOnce() + Send + 'static) -> InputReply {
+    input_in(store, request, Interrupted(Some(Box::new(write))), Arc::new(Fixed(NOW)), &mut || "said".into(), Arc::new(AtomicBool::new(false))).unwrap()
+}
+
+/// A card whose input scripts write a field of each kind and draw a random number.
+fn writing_card() -> (tempfile::TempDir, PersistentStore) {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    fixture_with(|database| {
+        let chat = &mut database["characters"][0]["chats"][0];
+        chat["note"] = json!("Old note.");
+        chat["scriptstate"] = json!({ "$mine": "1", "$same": "old", "$theirs": "old" });
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type": "v2SetAuthorNote", "value": "Script note.", "valueType": "value", "indent": 0},
+            {"type": "triggerlua", "code": r#"
+                function onInput(id)
+                    setChatVar(id, 'mine', getChatVar(id, 'mine') .. '+')
+                    setChatVar(id, 'same', getChatVar(id, 'same'))
+                    setDescription(id, 'Script description')
+                    upsertLocalLoreBook(id, 'script', 'Script lore.', {})
+                end
+                listenEdit('editInput', function(id, text) return text .. cbs('{{random::!::!}}') end)
+            "#},
+        ]))]);
+    })
+}
+
+fn set(key: &[&str], value: Value) -> lww::UnitMutation {
+    lww::UnitMutation::Set { key: risunest_sync_wire::unit::UnitKey::new(key).unwrap(), value }
+}
+
+fn added_message(character: &str, conversation: &str, start: i64) -> WorkingSetCommit {
+    WorkingSetCommit { conversations: Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange {
+        character_id: character.into(), conversation_id: conversation.into(), start, delete_count: 0,
+        messages: vec![json!({ "role": "char", "data": "elsewhere", "chatId": "elsewhere" })], conversation: None, configured_index: None, patch: None,
+    }]), ..Default::default() }
+}
+
+fn written(mutations: Vec<lww::UnitMutation>) -> WorkingSetCommit { WorkingSetCommit { unit_mutations: Some(mutations), ..Default::default() } }
+
+/// Commits `commit` as another writer of the library.
+fn elsewhere(directory: &tempfile::TempDir, commit: WorkingSetCommit) -> impl FnOnce() + Send + 'static {
     let mut other = PersistentStore::open(directory.path()).unwrap();
-    // The user row draws its ID after Lua and before the store validates the staged revision.
-    let reply = input_in(&mut store, &first, OsEntropy, Arc::new(Fixed(NOW)), &mut || {
-        other.commit(&WorkingSetCommit { expected_revision: first.expected_revision,
-            unit_mutations: Some(vec![lww::UnitMutation::Set {
-                key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko"),
-            }]), ..Default::default() }).unwrap();
-        "new-id".into()
-    }, Arc::new(AtomicBool::new(false))).unwrap();
-    assert_eq!(json!(reply), json!({"kind":"stale", "reason":"revision-after-lua", "text":"draft!"}));
-    assert_eq!(run(&mut store, &first).unwrap(), reply);
-    assert_eq!(rows(&store).len(), 3);
+    move || {
+        let commit = WorkingSetCommit { expected_revision: other.revision().unwrap(), ..commit };
+        other.commit(&commit).unwrap();
+    }
+}
+
+#[test]
+fn what_an_input_script_made_is_stored_beside_a_commit_that_came_first() {
+    let chat = |field: &'static str| ["conversation", "char-b", "conv-beta", field];
+    for during in [true, false] {
+        for case in ["chat", "setting", "fields"] {
+            let (directory, mut store) = writing_card();
+            let said = request(&store, "draft");
+            let other = elsewhere(&directory, match case {
+                "chat" => added_message("char-a", "conv-short", 2),
+                "setting" => written(vec![set(&["root", "language"], json!("ko"))]),
+                _ => written(vec![
+                    set(&chat("scriptstate"), json!({ "$mine": "7", "$same": "new", "$theirs": "new", "$added": "new" })),
+                    set(&chat("note"), json!("Typed note.")), set(&["character", "char-b", "desc"], json!("Typed description")),
+                    set(&chat("localLore"), json!([{ "key": "typed", "comment": "typed", "content": "Typed lore." }])),
+                ]),
+            });
+            let reply = if during { run_during(&mut store, &said, other) } else {
+                lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| other())));
+                run(&mut store, &said).unwrap()
+            };
+            let name = format!("{case}, during={during}");
+            let revision = said.expected_revision + 2;
+            assert_eq!((&json!(reply)["kind"], &json!(reply)["revision"]), (&json!("committed"), &json!(revision)), "{name}: {reply:?}");
+            let saved = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+            let said_rows: Vec<_> = saved["message"].as_array().unwrap()[3..].iter().map(|row| &row["data"]).collect();
+            let lore: Vec<_> = saved["localLore"].as_array().unwrap().iter().map(|entry| &entry["content"]).collect();
+            let desc = store.read_character("char-b", None).unwrap().unwrap().value["desc"].clone();
+            let language = store.read_root(None).unwrap().value["language"].clone();
+            let other_rows = store.read_conversation("char-a", "conv-short", None).unwrap().unwrap().value["message"].as_array().unwrap().len();
+            assert_eq!(json!([said_rows, saved["scriptstate"], saved["note"], desc, lore, language, other_rows]), if case == "fields" {
+                json!([["draft!"], { "$mine": "1+", "$same": "new", "$theirs": "new", "$added": "new" }, "Typed note.", "Typed description",
+                    ["Typed lore.", "Script lore."], null, 2])
+            } else {
+                json!([["draft!"], { "$mine": "1+", "$same": "old", "$theirs": "old" }, "Script note.", "Script description", ["Script lore."],
+                    if case == "setting" { json!("ko") } else { Value::Null }, if case == "chat" { 3 } else { 2 }])
+            }, "{name}");
+            // A replay stores nothing again, also once only the receipt is left.
+            assert_eq!(run(&mut store, &said).unwrap(), reply, "{name}");
+            registry().0.lock().unwrap().entries.remove(&said.request_id);
+            let asked = InputRequest { resolve_only: true, ..said };
+            assert_eq!(run(&mut store, &asked).unwrap(), InputReply::Recovered { revision }, "{name}");
+            assert_eq!(store.revision().unwrap(), revision, "{name}");
+        }
+    }
+}
+
+/// Another writer commits before each of the next `times` commits.
+fn come_first(directory: std::path::PathBuf, times: u32) {
+    if times == 0 { return; }
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
+        let mut other = PersistentStore::open(&directory).unwrap();
+        let commit = WorkingSetCommit { expected_revision: other.revision().unwrap(), ..written(vec![set(&["root", "language"], json!(times.to_string()))]) };
+        other.commit(&commit).unwrap();
+        come_first(directory, times - 1);
+    })));
+}
+
+#[test]
+fn what_an_input_script_made_is_refused_when_other_writers_keep_coming_first() {
+    for times in [COMMITS - 1, COMMITS] {
+        let (directory, mut store) = writing_card();
+        let said = request(&store, "draft");
+        come_first(directory.path().to_owned(), times);
+        let reply = run(&mut store, &said).unwrap();
+        let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"]["$mine"].clone();
+        let revision = said.expected_revision + i64::from(times);
+        if times < COMMITS {
+            assert!(matches!(reply, InputReply::Committed { .. }), "{reply:?}");
+            assert_eq!((state, rows(&store).len(), store.revision().unwrap()), (json!("1+"), 4, revision + 1));
+        } else {
+            assert_eq!(json!(reply), json!({ "kind": "stale", "reason": "revision-after-lua", "text": "draft!" }));
+            assert_eq!(run(&mut store, &said).unwrap(), reply);
+            assert_eq!((state, rows(&store).len(), store.revision().unwrap()), (json!("1"), 3, revision));
+        }
+    }
+}
+
+#[test]
+fn what_an_input_script_made_outlives_a_busy_store_and_the_commit_it_waited_for() {
+    for resolve_only in [false, true] {
+        let (directory, mut store) = writing_card();
+        store.set_writer_wait(std::time::Duration::from_millis(20));
+        let mut said = request(&store, "draft");
+        let writer = rusqlite::Connection::open(directory.path().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for _ in 0..2 { assert!(run(&mut store, &said).unwrap_err().is_busy()); }
+        drop(writer);
+        elsewhere(&directory, written(vec![set(&["root", "language"], json!("ko"))]))();
+        said.resolve_only = resolve_only;
+        let reply = json!(run(&mut store, &said).unwrap());
+        assert_eq!(json!([reply["kind"], reply["revision"], reply["text"]]), json!(["committed", said.expected_revision + 2, "draft!"]));
+        let saved = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+        assert_eq!((saved["message"].as_array().unwrap().len(), &saved["scriptstate"]["$mine"]), (4, &json!("1+")));
+    }
+}
+
+#[test]
+fn what_an_input_script_made_is_refused_once_its_chat_is_another() {
+    for (reason, commit) in [("stale-messages", Some(added_message("char-b", "conv-beta", 3))),
+        ("stale-owner", Some(written(vec![set(&["exists", "conversation", "char-b", "conv-beta"], json!(true))]))), ("stale-authority", None)] {
+        let (directory, mut store) = writing_card();
+        let said = request(&store, "draft");
+        let before = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+        let reply = match commit {
+            Some(commit) => run_during(&mut store, &said, elsewhere(&directory, commit)),
+            None => {
+                let mut other = PersistentStore::open(directory.path()).unwrap();
+                run_during(&mut store, &said, move || { bind(&mut other); })
+            }
+        };
+        assert_eq!(json!(reply), json!({ "kind": "stale", "reason": reason, "text": "draft!" }));
+        assert_eq!(run(&mut store, &said).unwrap(), reply);
+        let after = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+        assert_eq!((&after["scriptstate"], &after["note"], after["message"].as_array().unwrap().len()),
+            (&before["scriptstate"], &before["note"], if reason == "stale-messages" { 4 } else { 3 }), "{reason}");
+    }
+}
+
+#[test]
+fn a_text_an_input_script_changed_goes_on_beside_another_commit() {
+    let (directory, mut store) = lua_card("listenEdit('editInput', function(id, text) return text .. cbs('{{random::!::!}}') end)");
+    let first = with_handlers(&store, "draft", InputPhase::Trigger);
+    let reply = run_during(&mut store, &first, elsewhere(&directory, written(vec![set(&["root", "language"], json!("ko"))])));
+    assert_eq!(json!(reply), json!({ "kind": "unchanged", "revision": first.expected_revision + 1, "text": "draft!" }));
 }
 
 #[test]
@@ -648,19 +815,24 @@ fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
 }
 
-#[test]
-fn a_bound_store_queues_the_appended_rows_for_publication() {
+/// Binds the library to a synthetic sync target.
+fn bind(store: &mut PersistentStore) -> risunest_sync_wire::stamp::DecimalU64 {
     use crate::persistent_store::sync_selection::{SwitchBindingRequest, SyncTarget};
-    let (_directory, mut store) = fixture();
     let target = SyncTarget::External("synthetic-repository".into());
     let before = store.lww_binding_state().unwrap();
     let inspection_id = store.register_lww_binding_inspection(before.target_authority, &target, "synthetic-account/repository",
         "synthetic-library").unwrap();
-    let authority = store.switch_lww_binding(&SwitchBindingRequest {
+    store.switch_lww_binding(&SwitchBindingRequest {
         initial_publication: false,
         header: lww::Header { binding_authority: before.target_authority, request_id: uuid::Uuid::new_v4().to_string() },
         expected_selection_epoch: before.selection_epoch, target, inspection_id: Some(inspection_id),
-    }).unwrap().target_authority;
+    }).unwrap().target_authority
+}
+
+#[test]
+fn a_bound_store_queues_the_appended_rows_for_publication() {
+    let (_directory, mut store) = fixture();
+    let authority = bind(&mut store);
     let queued = |store: &PersistentStore| store.lww_read_outbox(authority, 1000).unwrap().entries.into_iter()
         .find(|entry| entry.key.as_str() == messages_key()).map(|entry| (entry.version, entry.target_authority));
     let earlier = queued(&store);

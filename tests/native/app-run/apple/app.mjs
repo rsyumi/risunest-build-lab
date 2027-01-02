@@ -181,7 +181,7 @@ export class AppleApp extends App {
     async usage() {
         const { app, page, gpu, network } = await this.act('info')
         const found = await readUsage([app, page, gpu, network].filter(pid => pid > 0))
-        const sum = pids => pids.reduce((sum, pid) => { const { now = 0, peak = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + now / 1e6, topMb: sum.topMb + peak / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, topMb: 0, cpuMs: 0 })
+        const sum = pids => pids.reduce((sum, pid) => { const { now = 0, peak = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + now / 1e6, peakMb: sum.peakMb + peak / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, peakMb: 0, cpuMs: 0 })
         return { app: { ...sum([app]), writtenMb: found[app].written / 1e6, toDiskMb: found[app].toDisk / 1e6 }, page: { ...sum([page]), pid: page }, rest: sum([gpu, network]) }
     }
 
