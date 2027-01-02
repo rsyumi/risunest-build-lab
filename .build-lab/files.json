@@ -23775,8 +23775,8 @@
     {
       "path": "src/ts/chatSearch/chatSearchHost.test.ts",
       "mode": "100644",
-      "bytes": 3858,
-      "sha256": "b0c102c318f2bb6a1d7f67dc65b2b62f300d2e81f1e683ebe771118992507533"
+      "bytes": 4682,
+      "sha256": "98eaddc2c8e12000c962f6e067dad2c11e14000a28845a257edbccc6f463b17c"
     },
     {
       "path": "src/ts/chatSearch/chatSearchHost.testSupport.ts",
@@ -23787,8 +23787,8 @@
     {
       "path": "src/ts/chatSearch/chatSearchHost.ts",
       "mode": "100644",
-      "bytes": 5568,
-      "sha256": "a7e5e87fd243f4fd9650d91669a7cbd85e2084b64ba8a506e281c5a4746b4828"
+      "bytes": 6426,
+      "sha256": "9fd7a16631f1ed48db83426b78ac77640992730dcf4463219eb9bd148b91dd96"
     },
     {
       "path": "src/ts/chatSearch/chatSearchUi.svelte.ts",
@@ -23855,6 +23855,12 @@
       "mode": "100644",
       "bytes": 4992,
       "sha256": "17ac4ec8669245a12e1cdb5e0876ffc4966575f59539f3d5281fa290347266a1"
+    },
+    {
+      "path": "src/ts/chatSearch/storedTextEdits.ts",
+      "mode": "100644",
+      "bytes": 5853,
+      "sha256": "2fa7fee949daa74ee3dd0157d7381c6b97b25bddbf69c29971b8273665b0565d"
     },
     {
       "path": "src/ts/chatViewport.test.ts",
@@ -23973,8 +23979,8 @@
     {
       "path": "src/ts/conversationViewportSource.test.ts",
       "mode": "100644",
-      "bytes": 60790,
-      "sha256": "322a73232f3858cb53a9a244b5755866faae8d8288b0f23494a228c26ef4eb77"
+      "bytes": 62270,
+      "sha256": "3a6e8c24caa4c5c137e12e1bd9db1bcdda4ea2cbc5adb3781199cb1d254c1e61"
     },
     {
       "path": "src/ts/conversationViewportSource.testSupport.ts",
@@ -23985,8 +23991,8 @@
     {
       "path": "src/ts/conversationViewportSource.ts",
       "mode": "100644",
-      "bytes": 46848,
-      "sha256": "e6787987388219fc75a87f523bdd15cda10994e81773d1b2fe7656d9ef73a65c"
+      "bytes": 47505,
+      "sha256": "a876e8acf7e586a1478d81bef1a31c2e52bc3af7f5c06af45867e0c8a2a1f8a8"
     },
     {
       "path": "src/ts/deepLinkDispatcher.test.ts",
@@ -25953,8 +25959,8 @@
     {
       "path": "src/ts/plugins/conversationPatch.generation.test.ts",
       "mode": "100644",
-      "bytes": 52121,
-      "sha256": "d1989de3f14ac69b93b83662139b91ab9eca493e19f4f901912b1cf930287608"
+      "bytes": 52902,
+      "sha256": "c60423a2ce1f82bbebafed5ba68874d9fccb3c14a20d4c6e5b7d0a1a94aa1b66"
     },
     {
       "path": "src/ts/plugins/conversationPatch.test.ts",
@@ -25965,20 +25971,20 @@
     {
       "path": "src/ts/plugins/conversationPatch.ts",
       "mode": "100644",
-      "bytes": 22003,
-      "sha256": "23c6b256d6f99fd9583933658323b206e54ae254b33852ed0c58062486bacd85"
+      "bytes": 22010,
+      "sha256": "42485f27e62eaeac695fc883b4d26315ae3f0186bd95bd1d367e879b10bb4ada"
     },
     {
       "path": "src/ts/plugins/conversationPatchAccess.ts",
       "mode": "100644",
-      "bytes": 16861,
-      "sha256": "4565d83ded510be8d92a64905d191551a9dfcb09de33d9e84ec25c872efbd620"
+      "bytes": 17413,
+      "sha256": "b9d3201eae1a0436d734096df6bcfff24e276da5d3c699379e293065726c5c60"
     },
     {
       "path": "src/ts/plugins/conversationPatchHost.ts",
       "mode": "100644",
-      "bytes": 14444,
-      "sha256": "f910b27c5ad3e821adb622f9431519567e64df960bcc91ae0e48e4057afd2354"
+      "bytes": 14495,
+      "sha256": "5d01ae62f1a44cf64e52b948831caa32309918e20559624774967c484803bbe3"
     },
     {
       "path": "src/ts/plugins/defaultPluginBootstrap.svelte.ts",
@@ -27081,8 +27087,8 @@
     {
       "path": "src/ts/process/generationState.ts",
       "mode": "100644",
-      "bytes": 8775,
-      "sha256": "6682ea6421d42d46ca3b68b86eb21e848bdd1d7a1c19d21a29bedaee3f3c00e0"
+      "bytes": 9084,
+      "sha256": "a2dbeeb5161aa27be910243553aca2481606caef79f26de660978ab3eef5834d"
     },
     {
       "path": "src/ts/process/historyWindowController.test.ts",
@@ -32535,14 +32541,14 @@
     {
       "path": "src/ts/storage/windowedConversationOverlay.ts",
       "mode": "100644",
-      "bytes": 49323,
-      "sha256": "c5812bf97e474504f880cc90ff88329e303ef7238168d73ae20a2de896923ec1"
+      "bytes": 49997,
+      "sha256": "40826b01f4162d7efa3cb28f482109cd8efa1eb3021f650253b77ed6dd79c856"
     },
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 204091,
-      "sha256": "0718fc1ab0f2cda1009b9fc8df82ab02abf16315b913fac1cf23de602538a738"
+      "bytes": 207006,
+      "sha256": "127c258d7ef64808676f9a4653bea1565300eb7f57e8837cd5edf881674d8949"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",

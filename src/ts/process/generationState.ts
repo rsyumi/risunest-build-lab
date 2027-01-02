@@ -110,6 +110,10 @@ export function noteNativeSend({ characterId, conversationId }: { characterId: s
 export const isNativeSendReserved = (characterId: string, conversationId: string) =>
     activeReservation?.nativeSend?.characterId === characterId && activeReservation.nativeSend.conversationId === conversationId
 
+/** Whether the running generation may write into the conversation. Only a native send names the one it answers. */
+export const isGenerationIn = (characterId: string, conversationId: string) => get(doingChatState) &&
+    (!activeReservation?.nativeSend || isNativeSendReserved(characterId, conversationId))
+
 /** Waits until no native send, of this page or an earlier one, is reserved any more, or for `waitMs`. */
 export async function nativeGenerationReleased(waitMs: number): Promise<void> {
     const end = Date.now() + waitMs

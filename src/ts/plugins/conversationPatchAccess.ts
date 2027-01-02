@@ -20,6 +20,7 @@ import {
     prepareConversationPatchCommit,
     type ConversationPatchRequest,
     type ConversationPatchResult,
+    type ConversationPatchRun,
 } from './conversationPatch'
 import { throwIfAborted } from './pluginQueryInput'
 
@@ -88,6 +89,30 @@ function mergePendingMessage(before: Message, after: Message, current: Message):
     return merged
 }
 
+/** Holds every row a patch rewrites so the overlay can advance by position, even for duplicate IDs. */
+export function holdPatchedRows(overlay: WindowedConversationOverlay) {
+    const held = new Map<WindowedRowTarget, (current: Message) => Message>()
+    const release = () => {
+        overlay.releaseAll(held.keys())
+        held.clear()
+    }
+    return {
+        hold(runs: readonly ConversationPatchRun[], original: (index: number) => Message) {
+            const rows = runs.flatMap(run => run.messages.map((after, offset) => {
+                const index = run.start + offset
+                return { index, message: original(index), after }
+            }))
+            overlay.bindAll(rows).forEach((target, position) => {
+                const { message, after } = rows[position]
+                held.set(target, current => mergePendingMessage(message, after, current))
+            })
+        },
+        release,
+        committed(revision: DataRevision) { overlay.mergePendingRows(revision, held) },
+        retire: release,
+    }
+}
+
 export function createConversationPatchAccess(dependencies: ConversationPatchAccessDependencies): ConversationPatchAccess {
     const busy = (): ConversationPatchResult => ({ status: 'busy', revision: dependencies.getPersistentRevision() })
     const isGenerating = (request: ConversationPatchRequest) =>
@@ -109,13 +134,9 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
     ): Promise<ConversationPatchResult> {
         const attempt: { outcome?: ConversationPatchResult; adopt?: (revision: DataRevision) => Promise<void> } = {}
         storeFirstChat(request.characterId)
-        const held = new Map<WindowedRowTarget, (current: Message) => Message>()
-        const release = () => {
-            for (const target of held.keys()) overlay!.release(target)
-            held.clear()
-        }
+        const rows = overlay && holdPatchedRows(overlay)
         const revision = await dependencies.commitPreparedUnitIntent(PATCH_REASON, async (reader) => {
-            release()
+            rows?.release()
             // Runs after pending writes are flushed, with no other write in between until the commit lands.
             if (!admitted(reader.revision)) {
                 attempt.outcome = busy()
@@ -134,18 +155,13 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
                 return null
             }
             if (duringRequest && !nativeGenerationPatch) attempt.adopt = prepareGenerationMetadataPatch(request, reader.revision) ?? undefined
-            // Hold every rewritten row so the overlay can advance by position, even for duplicate IDs.
-            if (overlay) for (const run of planned.runs) run.messages.forEach((after, offset) => {
-                const index = run.start + offset
-                const before = original(index)
-                held.set(overlay.bind(index, before), current => mergePendingMessage(before, after, current))
-            })
+            rows?.hold(planned.runs, original)
             return prepareConversationPatchCommit(request, planned)
-        }, overlay || nativeGenerationPatch ? {
+        }, rows || nativeGenerationPatch ? {
             nativeGenerationPatch: nativeGenerationPatch && { ...nativeGenerationPatch, mergePendingMessage },
-            committed(revision) { overlay?.mergePendingRows(revision, held) },
-            retire: release,
-        } : undefined).finally(release)
+            committed(revision) { rows?.committed(revision) },
+            retire() { rows?.release() },
+        } : undefined).finally(() => rows?.release())
         // A conflict on a superseded revision can be followed by a successful retry.
         if (revision === null) return attempt.outcome!
         await attempt.adopt?.(revision)

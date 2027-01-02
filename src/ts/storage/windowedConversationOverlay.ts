@@ -473,7 +473,16 @@ export class WindowedConversationOverlay {
     }
 
     bind(index: number, message: Readonly<Message>): Target {
-        const target = this.targetAt(index, message)
+        return this.hold(this.targetAt(index, message), message)
+    }
+
+    /** Binds many rows. One by one, each of them would look through every binding. */
+    bindAll(rows: readonly { index: number, message: Readonly<Message> }[]): Target[] {
+        const byIndex = new Map([...this.bindings].map(([target, binding]) => [binding.index, target]))
+        return rows.map(({ index, message }) => this.hold(this.targetAt(index, message, byIndex), message))
+    }
+
+    private hold(target: Target, message: Readonly<Message>): Target {
         this.held.set(target, (this.held.get(target) ?? 0) + 1)
         const binding = this.bindings.get(target)
         if (binding && !binding.body) binding.body = safeStructuredClone(message)
@@ -489,14 +498,20 @@ export class WindowedConversationOverlay {
     }
 
     release(target: Target) {
-        const holds = this.held.get(target) ?? 0
-        if (holds > 1) this.held.set(target, holds - 1)
-        else {
+        this.releaseAll([target])
+    }
+
+    releaseAll(targets: Iterable<Target>) {
+        let ended = false
+        for (const target of targets) {
+            const holds = this.held.get(target) ?? 0
+            if (holds > 1) { this.held.set(target, holds - 1); continue }
             this.held.delete(target)
             const binding = this.bindings.get(target)
             if (binding?.id) delete binding.body
-            this.prune()
+            ended = true
         }
+        if (ended) this.prune()
     }
 
     private async occurrence(reader: Reader, id: string): Promise<Occurrence> {

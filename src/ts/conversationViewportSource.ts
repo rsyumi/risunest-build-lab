@@ -586,19 +586,33 @@ implements ConversationViewportSource {
         if (!Number.isSafeInteger(startIndex) || startIndex < 0 || !Number.isSafeInteger(limit) || limit < 0)
             throw new RangeError('Invalid projected conversation range')
         const historyVersion = this.historyVersion
-        const revision = this.currentRevision
-        const reader = this.captureProjectedReader(this.reader)
         const messages: Message[] = []
         const end = Math.min(this.totalMessages, startIndex + limit)
-        for (let cursor = startIndex; cursor < end; cursor += CONVERSATION_RANGE_MAX_LIMIT) {
-            const result = await reader.readConversationWindow({
-                characterId: this.characterId, conversationId: this.conversationId,
-                startIndex: cursor, limit: Math.min(end - cursor, CONVERSATION_RANGE_MAX_LIMIT),
-            })
-            if (!result) throw new Error(`Conversation ${this.conversationId} was not found`)
-            if (result.revision !== revision || this.currentRevision !== revision || this.historyVersion !== historyVersion || this.disposed)
-                throw new DOMException('Conversation changed during window read', 'AbortError')
+        const assertUnchanged = () => {
+            if (this.disposed || this.historyVersion !== historyVersion) throw new DOMException('Conversation changed during window read', 'AbortError')
+        }
+        for (let cursor = startIndex; cursor < end;) {
+            const revision = this.currentRevision
+            const sameConversationRevision = this.captureRevisionCheck()
+            let result: Versioned<ConversationWindow> | null | undefined
+            try {
+                result = await this.captureProjectedReader(this.reader, sameConversationRevision).readConversationWindow({
+                    characterId: this.characterId, conversationId: this.conversationId,
+                    startIndex: cursor, limit: Math.min(end - cursor, CONVERSATION_RANGE_MAX_LIMIT),
+                })
+            } catch (error) {
+                if (!(error instanceof ConversationRevisionChangedError)) throw error
+            }
+            assertUnchanged()
+            if (result === null) throw new Error(`Conversation ${this.conversationId} was not found`)
+            if (!result || !sameConversationRevision(result.revision)) {
+                // The store is ahead of this source. What it committed can leave this conversation alone.
+                if (revision === this.currentRevision) await this.nextRevision()
+                assertUnchanged()
+                continue
+            }
             messages.push(...result.value.messages)
+            cursor += CONVERSATION_RANGE_MAX_LIMIT
         }
         return messages
     }
@@ -802,16 +816,16 @@ implements ConversationViewportSource {
         return this.latestPair = lookup
     }
 
-    private nextRevision(signal: AbortSignal): Promise<void> {
-        if (signal.aborted) return Promise.resolve()
+    private nextRevision(signal?: AbortSignal): Promise<void> {
+        if (signal?.aborted) return Promise.resolve()
         return new Promise(resolve => {
             const end = () => {
                 this.revisionWaits.delete(end)
-                signal.removeEventListener('abort', end)
+                signal?.removeEventListener('abort', end)
                 resolve()
             }
             this.revisionWaits.add(end)
-            signal.addEventListener('abort', end)
+            signal?.addEventListener('abort', end)
         })
     }
 
