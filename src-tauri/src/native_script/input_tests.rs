@@ -632,7 +632,8 @@ fn writing_card() -> (tempfile::TempDir, PersistentStore) {
             {"type": "triggerlua", "code": r#"
                 function onInput(id)
                     setChatVar(id, 'mine', getChatVar(id, 'mine') .. '+')
-                    setChatVar(id, 'same', getChatVar(id, 'same'))
+                    setChatVar(id, 'same', 'aside')
+                    setChatVar(id, 'same', 'old')
                     setDescription(id, 'Script description')
                     upsertLocalLoreBook(id, 'script', 'Script lore.', {})
                 end
@@ -762,24 +763,22 @@ fn what_an_input_script_made_outlives_a_busy_store_and_the_commit_it_waited_for(
 
 #[test]
 fn what_an_input_script_made_is_refused_once_its_chat_is_another() {
-    use crate::persistent_store::ConversationMutation;
     for reason in ["stale-messages", "stale-owner", "missing-conversation", "stale-authority"] {
         let (directory, mut store) = writing_card();
         let said = request(&store, "draft");
         let chat = |store: &PersistentStore| store.read_conversation("char-b", "conv-beta", None).unwrap().map(|chat| chat.value);
         let before = chat(&store).unwrap();
-        let (character_id, conversation_id) = ("char-b".to_owned(), "conv-beta".to_owned());
-        let mut conversation = before.clone();
-        let messages = conversation.as_object_mut().unwrap().remove("message").unwrap().as_array().unwrap().clone();
-        let chats = |mutation| WorkingSetCommit { conversations: Some(vec![mutation]), ..Default::default() };
-        let gone = elsewhere(&directory, chats(ConversationMutation::Delete { character_id: character_id.clone(), conversation_id: conversation_id.clone() }));
-        let again = elsewhere(&directory, chats(ConversationMutation::ReplaceRange { character_id, conversation_id, start: 0, delete_count: 0,
-            messages, conversation: Some(conversation), configured_index: Some(0), patch: None }));
         let added = elsewhere(&directory, added_message("char-b", "conv-beta", 3));
+        let gone = elsewhere(&directory, WorkingSetCommit { conversations: Some(vec![crate::persistent_store::ConversationMutation::Delete {
+            character_id: "char-b".into(), conversation_id: "conv-beta".into(),
+        }]), ..Default::default() });
         let mut other = PersistentStore::open(directory.path()).unwrap();
+        let units = rusqlite::Connection::open(directory.path().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
         let reply = run_during(&mut store, &said, move || match reason {
             "stale-messages" => added(),
-            "stale-owner" => { gone(); again() }
+            // A received unit that names the same chat again.
+            "stale-owner" => { units.execute("INSERT OR REPLACE INTO lww_units VALUES(?1,'received','{}','received','received')",
+                [r#"["exists","conversation","char-b","conv-beta"]"#]).unwrap(); }
             "missing-conversation" => gone(),
             _ => { bind(&mut other); }
         });
