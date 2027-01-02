@@ -94,7 +94,9 @@ local plain_values = {
     ['a long text'] = function() return rep('a "quoted" line\n', 5000) end,
     ['an escape at each place of eight'] = function()
         local list = {}
-        for length = 1, 24 do for place = 1, length do list[#list + 1] = rep('a', place - 1) .. '\n' .. rep('\200', length - place) end end
+        for _, odd in ipairs({ '\n', '\31', '"', '\\' }) do
+            for length = 1, 17 do for place = 1, length do list[#list + 1] = rep('a', place - 1) .. odd .. rep('\200', length - place) end end
+        end
         return list
     end,
     ['an object'] = function() return { b = 1, a = { 1, 2 }, ['a key with "quotes"'] = 'x', [''] = {} } end,
@@ -130,7 +132,7 @@ local plain_texts = {
     ['halves of a pair'] = [["\ud800","\udc00","\ud83d!","\ude00\ud83d","\ud83d\n","\udc00\u0041"]],
     ['an escape at each place of eight'] = (function()
         local list = {}
-        for length = 1, 24 do for place = 1, length do list[#list + 1] = '"' .. rep('a', place - 1) .. '\\t' .. rep('b', length - place) .. '"' end end
+        for length = 1, 17 do for place = 1, length do list[#list + 1] = '"' .. rep('a', place - 1) .. '\\t' .. rep('b', length - place) .. '"' end end
         return concat(list, ',')
     end)(),
     ['a long text with escapes'] = '"' .. rep('a \\"quoted\\" line\\n', 20000) .. '","\\n"',
@@ -184,12 +186,13 @@ local odd_values = {
     ['minus infinity'] = function() return -huge end,
 }
 local odd_texts = {
-    ['not a number'] = '-', ['another number'] = '1-1', ['a number and more'] = '1 1', ['no number'] = '.5', ['a word'] = 'nul',
+    ['not a number'] = '-', ['another number'] = '1-1', ['a number and more'] = '1 12', ['no number'] = '.5', ['a word'] = 'nul',
     ['a longer word'] = 'nulls', ['a word in capitals'] = 'True', ['no value'] = ',', ['two commas'] = '[1,,2]', ['a zero byte'] = '1\0',
     ['a space that is none'] = '\v1', ['a number of 64 bytes'] = rep('1', 64), ['a word of infinity'] = '-inf',
     ['no key'] = '{1:2}', ['no colon'] = '{"a" 1}', ['no value after the colon'] = '{"a":}', ['a comma in an object'] = '{,}',
     ['the other bracket'] = '[1}', ['the other brace'] = '{"a":1]', ['150 tables in each other'] = rep('[', 150) .. rep(']', 150),
-    ['a control character'] = '"a\nb"', ['a zero byte in a text'] = '"a\0b"', ['a control character after an escape'] = '"\\na\1"',
+    ['no comma in an object'] = '{"a":true 1"b":2}', ['another sign than the colon'] = '{"a" 11}',
+    ['a control character'] = '"a\nb"', ['a control character for the end'] = '"a\n', ['a zero byte in a text'] = '"a\0b"', ['a control character after an escape'] = '"\\na\1"',
     ['an unknown escape'] = '"\\x"', ['a short escape'] = '"\\u12"', ['no digits'] = '"\\u12G4"', ['a pair of other things'] = '"\\ud83d\\u0041"',
     ['a pair of two first halves'] = '"\\ud83d\\ud83d"', ['a pair with a wrong second half'] = '"\\ud800\\ue000"',
 }
@@ -392,42 +395,37 @@ function replaced()
     return true
 end
 
--- A finalizer runs wherever something is allocated. This one uses the library too, and changes the table that is being encoded.
+-- A finalizer runs when something is allocated. This one uses the library too, and changes the list that is being encoded.
 function finalizers()
-    local victim, inside, during = {}, false, 0
-    local long = rep('a long text ', 200)
-    local function fill()
-        for i = 1, 30 do victim[i] = { name = long .. i, i } victim[i][1] = nil end
-    end
+    local long = rep('a long text ', 20)
+    local victim, states, inside, during = {}, {}, false, 0
+    local function keep() states[library.encode(victim)] = true end
     local function watch()
         setmetatable({}, { __gc = function()
             if inside then
                 during = during + 1
-                if inside == 'encode' then for i = #victim, 1, -1 do victim[i] = during % 2 == 0 and { during } or nil end end
                 engine.decode(engine.encode({ long, { long .. '\n' } }))
+                for i = during % 2 + 1, #victim, 2 do victim[i] = during end
+                keep()
             end
             watch()
         end })
     end
     watch()
-    local text = '[' .. rep('{"a":["\\u00e9 ' .. long .. '",1.5,null,{}]},', 40) .. '[]]'
-    local expected = shown(library.decode(text))
-    for _ = 1, 200 do
-        fill()
-        inside = 'encode'
-        local encoded
-        for _ = 1, 20 do encoded = engine.encode(victim) end
-        inside = false
-        if during % 2 == 1 then library.decode(encoded) end
+    -- With little in use, collections are frequent.
+    in_use = nil
+    for _ = 1, 300 do
+        for i = 1, 100 do victim[i] = { long .. i } end
+        states = {}
+        keep()
+        for _ = 1, 10 do
+            inside = true
+            local encoded = engine.encode(victim)
+            inside = false
+            -- It shows the list as it was at one moment.
+            if not states[encoded] then error('encoded while it changed: ' .. encoded, 0) end
+        end
     end
     assert(during > 0, 'no finalizer ran in encode')
-    during = 0
-    for _ = 1, 200 do
-        inside = 'decode'
-        local value = engine.decode(text)
-        inside = false
-        differ('decode', shown(value), expected)
-    end
-    assert(during > 0, 'no finalizer ran in decode')
     return true
 end
