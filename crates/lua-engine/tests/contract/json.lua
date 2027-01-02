@@ -139,6 +139,14 @@ local plain_texts = {
     ['commas at the end'] = '[1,],{"a":1,},[[],],{}',
     ['spaces'] = ' \t\r\n[ 1 , 2 ] , { "a" : 1 , "b" : [ ] } \n',
     ['a key twice'] = '{"a":1,"b":2,"a":3},{"a":1,"a":null},{"a":null,"a":1}',
+    ['objects of each size'] = (function()
+        local objects, members = {}, {}
+        for i = 1, 20 do
+            members[i] = '"name ' .. i .. '":' .. i
+            objects[i] = '{' .. concat(members, ',') .. '}'
+        end
+        return concat(objects, ',')
+    end)(),
     ['many keys'] = (function()
         local list = {}
         for i = 1, 200 do list[i] = '"key ' .. i % 150 .. '":' .. (i % 7 == 0 and 'null' or i) end

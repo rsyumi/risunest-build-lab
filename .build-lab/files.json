@@ -6831,14 +6831,14 @@
     {
       "path": "crates/lua-engine/tests/contract/json.lua",
       "mode": "100644",
-      "bytes": 23221,
-      "sha256": "3c99e1f52708de7a914cdf09b66d5f5bfb4d468a4b635dac450df83548dfb9e0"
+      "bytes": 23501,
+      "sha256": "d379db25f1820b231db8556f5816872998b6281d34f4e63452125556c683d341"
     },
     {
       "path": "crates/lua-engine/tests/contract/json.rs",
       "mode": "100644",
-      "bytes": 5387,
-      "sha256": "0e49737c63e41839c591488451dbc71104d2008262b2a72f73c7ea52def9188b"
+      "bytes": 5381,
+      "sha256": "9ea99bd63d483ae65c71293dd69f17720a8136dd06c49e70a8cf1b713d21849f"
     },
     {
       "path": "crates/lua-engine/tests/contract/mod.rs",

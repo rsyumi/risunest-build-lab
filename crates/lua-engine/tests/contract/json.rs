@@ -30,7 +30,7 @@ pub fn a_long_json_call_stops_in_its_middle(engine: &dyn Engine) {
         ("encode empty places", "local list, places = {}, {} for i = 1, 1 << 20 do places[i] = i end for i = 1, 1 << 20 do places[i] = nil end
             for i = 1, 200 do list[i] = places end function run() return #json.encode(list) == 601 end"),
         ("decode", "local text = '[' .. string.rep('123456,', 1 << 20) .. '1]' function run() return #json.decode(text) > 0 end"),
-        ("decode spaces", "local text = string.rep(' ', 1 << 25) .. '1' function run() return json.decode('[' .. text .. ']')[1] == 1 end"),
+        ("decode spaces", "local text = '[' .. string.rep(' ', 1 << 25) .. '1]' function run() return json.decode(text)[1] == 1 end"),
     ] {
         let run = |time: Duration| {
             let limits = Limits { memory_bytes: 256 << 20, ..Limits::default() };
