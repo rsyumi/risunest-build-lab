@@ -1,8 +1,6 @@
 <script lang="ts">
     import { onDestroy } from 'svelte'
     import { language } from 'src/lang'
-    import { isTauri } from 'src/ts/platform'
-    import RisuNestLuaMemory from './RisuNestLuaMemory.svelte'
     import { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
     import SettingGroup from '../RisuNest/SettingGroup.svelte'
     import SettingRow from '../RisuNest/SettingRow.svelte'
@@ -89,7 +87,4 @@
     <SettingRow inline label={language.risuNest.perf.pluginOutputCurrentChatOnly} help={language.risuNest.perf.pluginOutputCurrentChatOnlyHelp}>
         <SettingToggle checked={pluginOutputCurrentChatOnly} onchange={setPluginOutputCurrentChatOnly} label={language.risuNest.perf.pluginOutputCurrentChatOnly} />
     </SettingRow>
-    {#if isTauri}
-        <RisuNestLuaMemory />
-    {/if}
 </SettingGroup>

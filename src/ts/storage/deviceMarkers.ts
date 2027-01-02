@@ -15,6 +15,7 @@ export const DEVICE_MARKER_KEYS = [
     'risu_lastsaved',
     'nightlyWarned',
     'risuNestDeviceSettings',
+    'risuNestLuaSettings',
     'risuNestStartupExclusions',
     'risuNestPluginSyncSettings',
     'risuNestDefaultPluginsAttempted',

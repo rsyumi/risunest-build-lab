@@ -214,13 +214,7 @@ impl PersistentStore {
         let pending: bool = self.device_store()?.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1 AND complete=0)", [request_id], |row| row.get(0))?;
         if pending { return Err(StoreError::CommitBusy); }
-        let receipt = match read_receipt(&self.connection, request_id)? {
-            // A release that does not know the journal applied the intent and removed its receipt.
-            None if record.session.as_deref() != Some(runtime_session_id()) && self.lww_request_written(request_id)? =>
-                expected_revision.checked_add(1).map(|revision| (digest.clone(), revision)),
-            receipt => receipt,
-        };
-        let disposition = match receipt {
+        let disposition = match read_receipt(&self.connection, request_id)? {
             Some((actual, revision)) if &actual == digest && expected_revision.checked_add(1) == Some(revision) => {
                 let proof = EffectReceipt { request_id: request_id.clone(), digest: actual, revision, request_digest: None };
                 if *retained { RerollDisposition::Retained(proof) } else { RerollDisposition::Projected(proof) }
@@ -249,7 +243,7 @@ impl PersistentStore {
                 RerollDisposition::Projected(proof) | RerollDisposition::Retained(proof) => {
                     if self.library_identity()? != record.target.library_identity
                         || self.lww_binding_authority()? != record.target.binding_authority
-                        || !settled_write_proven(&self.connection, &record, &proof.request_id, &proof.digest, proof.revision)? {
+                        || !receipt_matches(&self.connection, &proof.request_id, &proof.digest, proof.revision)? {
                         return Err(invalid("receipt-integrity"));
                     }
                     return Ok(claim.disposition.clone());
