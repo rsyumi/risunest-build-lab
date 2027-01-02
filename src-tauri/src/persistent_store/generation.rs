@@ -3962,15 +3962,19 @@ impl PersistentStore {
             return Ok(false);
         }
         if self.lww_request_written(&attempt.request_id)? { return Ok(true); }
-        // Later messages take over the version of the conversation, but not the reply.
-        let AttemptKind::Output { output_hash, .. } = &attempt.kind else { return Ok(false) };
+        // Later messages take over the version of the conversation, but not the text of the reply or of the message it goes on from.
+        let (written, known) = match (&attempt.kind, &attempt.continued_hash) {
+            (AttemptKind::Output { output_hash, .. }, _) => (output_hash, &record.output_hash),
+            (_, Some(continued)) => (continued, &record.continued_hash),
+            _ => return Ok(false),
+        };
         let stored = self.generation_history_on_lease(&record.target, |store, lease| {
             let (db, _) = store.read_view(lease)?;
             let Some(index) = reroll::output_position(db, &record.target, output_message_id(record))? else { return Ok(false) };
             // Only the first write of a new reply adds its message. Any other write is known by its text.
             if record.checkpoint == 0 && streamed_tail(record).is_none() { return Ok(true); }
-            Ok(record.output_hash.as_ref() != Some(output_hash)
-                && follow::text_hash(&store.generation_output_row(&record.target, index, lease)?) == *output_hash)
+            Ok(known.as_ref() != Some(written)
+                && follow::text_hash(&store.generation_output_row(&record.target, index, lease)?) == *written)
         });
         match stored { Err(StoreError::Validation { .. }) => Ok(false), stored => stored }
     }

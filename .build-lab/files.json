@@ -16749,8 +16749,8 @@
     {
       "path": "src-tauri/src/native_generation/store_tests.rs",
       "mode": "100644",
-      "bytes": 675955,
-      "sha256": "0fa9271f4416c28351db9b55b74b5b2dcca057ffccbadb73c390e9ce997caa3e"
+      "bytes": 677127,
+      "sha256": "5818b668cb3edd90a47d98b50425e4216e5272dbe9fafa544885d8872c395aaf"
     },
     {
       "path": "src-tauri/src/native_generation/stream_length_tests.rs",
@@ -17727,8 +17727,8 @@
     {
       "path": "src-tauri/src/persistent_store/generation.rs",
       "mode": "100644",
-      "bytes": 302194,
-      "sha256": "deacb6e645f36b981241579697ed574dcdb9dc9f24f50ed2553e809c12e42478"
+      "bytes": 302419,
+      "sha256": "9e2ec07a04d3541b755050579deecaa52ebbc55973f6651898cf972066da3fcf"
     },
     {
       "path": "src-tauri/src/persistent_store/generation/follow.rs",

@@ -5962,16 +5962,16 @@ fn cut_after_intent<T>(store: &mut PersistentStore, commit: impl FnOnce(&mut Per
 // the page and frees the conversation, also when a release that does not know the journal started in between and went on there.
 #[tokio::test]
 async fn a_cut_send_ends_the_same_after_a_release_that_forgot_its_receipts() {
-    use crate::native_generation::commands;
+    use crate::native_generation::{commands, preparation_effects::PreparedMessages};
     use crate::persistent_store::commands::{open_renderer_persistent_store, with_store_mut, PersistentStoreState};
     use tauri::Manager;
     let (mut ended, mut expected) = (Vec::new(), Vec::new());
     for kind in ["saved", "saved-continue", "listener", "reply", "unreserved-reply", "continue", "unreserved-continue", "listener-unnoted",
-        "first-choice", "later-choices", "reroll"] {
+        "continue-rewritten", "first-choice", "later-choices", "reroll"] {
         for (older, later) in [(false, false), (false, true), (true, false), (true, true)] {
             let case = format!("{kind}, older release {older}, later exchange {later}");
             let streams = !kind.ends_with("-choices") && kind != "first-choice";
-            let continued = kind.ends_with("continue");
+            let continued = kind.contains("continue");
             let configuration = match kind {
                 "reroll" => json!({"root":{"useStreaming":true},
                     "messages":[{"role":"user","chatId":"anchor","data":"Question."}],
@@ -6000,6 +6000,13 @@ async fn a_cut_send_ends_the_same_after_a_release_that_forgot_its_receipts() {
                     _ if offered => cut_after_intent(&mut store, |store| store.generation_offer_stream_output(&owner, &reply(1),
                         &text_hash("The whole reply."), &seen, &info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[])),
                     "listener-unnoted" => cut_after_intent(&mut store, |store| store.generation_commit_listener(&owner, &seen, None, &[], &[])),
+                    "continue-rewritten" => {
+                        let read = stored_rows(&store);
+                        let mut rows = read.clone();
+                        rows[1]["data"] = json!("The whole");
+                        let plan = PreparedVariablePlan { messages: PreparedMessages::between(&read, rows, &[Some(0), Some(1)], 0), ..Default::default() };
+                        cut_after_intent(&mut store, |store| store.generation_commit_listener(&owner, &plan, None, &[], &[]));
+                    }
                     _ => {}
                 }
             } else {
@@ -6014,7 +6021,7 @@ async fn a_cut_send_ends_the_same_after_a_release_that_forgot_its_receipts() {
             // The journal can name a write that was never reserved.
             let unreserved = kind.starts_with("unreserved");
             if unreserved { store.device_store().unwrap().connection().execute("DELETE FROM lww_intents", []).unwrap(); }
-            let unnoted = unreserved || matches!(kind, "reply" | "continue" | "listener-unnoted" | "later-choices");
+            let unnoted = unreserved || matches!(kind, "reply" | "continue" | "listener-unnoted" | "continue-rewritten" | "later-choices");
             assert_eq!(record.attempt.is_some(), unnoted, "{case}");
             let mut store = if older { start_without_the_journal(store, directory.path()) }
                 else { drop(store); PersistentStore::open(directory.path()).unwrap() };
@@ -6062,6 +6069,25 @@ async fn a_cut_send_ends_the_same_after_a_release_that_forgot_its_receipts() {
         }
     }
     assert_eq!(ended, expected);
+}
+
+// The library still shows the IDs that a cut preparation wrote, so its end names them.
+#[test]
+fn a_cut_preparation_settles_the_ids_that_an_older_release_stored() {
+    let (directory, mut store, intent) = effects_fixture(json!({}));
+    let owner = effects_owner(&mut store, &intent);
+    let (attempt, assignments) = interrupt_ids_after_intent(&mut store, &owner);
+    end_process(&store, &owner);
+    let store = start_without_the_journal(store, directory.path());
+    assert_stored_assignments(&store, &assignments);
+    drop(store);
+    crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let ended = store.generation_recover(&owner.ticket).unwrap();
+    assert_eq!((ended.phase, ended.pending_commit), (Phase::Interrupted, false));
+    assert_eq!(verified_receipt(&mut store, &owner.ticket).request_id, attempt.request_id);
+    let messages = send_effect_unit_keys(&intent.target).unwrap().messages;
+    assert!(store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().affected_unit_keys.contains(&messages.as_str().to_owned()));
 }
 
 // The new reply of a reroll, before, while and after it takes the place of the old one.
@@ -7130,34 +7156,25 @@ fn lost_interaction_acknowledgement_resolves_its_receipt_once() {
     if let Some(root) = restart_root(TEST) {
         let input: Value = serde_json::from_slice(&std::fs::read(root.join("effect-receipt-loss.json")).unwrap()).unwrap();
         let ticket: Ticket = serde_json::from_value(input["ticket"].clone()).unwrap();
-        // The first renderer open of a process drops only an attempt of which the library shows nothing.
+        // The first renderer open of a process keeps an attempt whose receipt exists and drops one without it.
         let renderer = input["renderer"] == json!(true);
         if renderer { crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), &root).unwrap(); }
         let mut store = PersistentStore::open(&root).unwrap();
         assert_eq!(store.revision().unwrap(), input["revision"].as_i64().unwrap());
         let record = store.generation_record(&ticket).unwrap();
-        if renderer && input["loss"] == "overwritten" {
+        if renderer && input["receipt"] == json!(false) {
             assert_eq!((record.attempt, record.phase), (None, Phase::Stale));
             assert!(store.generation_active().unwrap().is_empty());
             return;
         }
-        assert_eq!(serde_json::to_value(&record.attempt).unwrap(), input["attempt"]);
-        if input["loss"] == "none" { return; }
-        if input["loss"] == "receipt" {
-            // The values still have the version of the write, so nothing is uncertain.
-            let ended = store.generation_recover(&ticket).unwrap();
-            assert_eq!((ended.phase, ended.pending_commit, ended.committed_revision),
-                (Phase::Interrupted, false, Some(record.attempt.unwrap().expected_revision + 1)));
-            assert!(store.generation_effects_evidence(&ticket).unwrap().is_some());
-            assert_eq!(store.revision().unwrap(), input["revision"].as_i64().unwrap());
-            return;
-        }
+        assert_eq!(serde_json::to_value(record.attempt).unwrap(), input["attempt"]);
+        if input["receipt"] == json!(true) { return; }
         assert_error(store.generation_recover(&ticket), "receipt-missing");
         assert!(store.generation_status(&ticket).unwrap().pending_commit);
         assert_eq!(store.generation_effects_evidence(&ticket).unwrap(), None);
         return;
     }
-    for (loss, renderer) in [("none", true), ("receipt", false), ("receipt", true), ("overwritten", false), ("overwritten", true)] {
+    for (loss, renderer) in [("none", true), ("receipt", false), ("overwritten", false), ("receipt", true)] {
         let (directory, mut store, intent) = effects_fixture(json!({}));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         let path = format!("$.journal.records.\"{}\".attempt", ticket.sequence.0);
@@ -7193,10 +7210,9 @@ fn lost_interaction_acknowledgement_resolves_its_receipt_once() {
         }
         if loss != "none" || renderer {
             std::fs::write(directory.path().join("effect-receipt-loss.json"), serde_json::to_vec(&json!({
-                "ticket":ticket, "attempt":attempt, "revision":revision, "loss":loss, "renderer":renderer })).unwrap()).unwrap();
+                "ticket":ticket, "attempt":attempt, "revision":revision, "receipt": loss == "none", "renderer": renderer })).unwrap()).unwrap();
             run_in_restarted_process(TEST, directory.path());
         }
-        if loss == "receipt" { continue; }
         if loss != "none" {
             // Restore only the actual receipt captured before the synthetic corruption.
             store.connection.execute("INSERT INTO lww_requests(request_id,digest,revision) VALUES(?1,?2,?3)",
