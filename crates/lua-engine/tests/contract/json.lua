@@ -213,23 +213,21 @@ function plain()
         compare(name .. ', in a list', 'encode', padded(make))
         assert(answered('encode', padded(make)), name .. ': the library has encoded it')
     end
-    -- What `#` finds in a list that was longer, and gets a hole after the call.
-    for length = 2, 24 do
-        for cut = 1, length - 1 do
-            for hole = 1, cut do
-                local found = {}
-                for i, either in ipairs({ engine, library }) do
-                    local list = {}
-                    for place = 1, length do list[place] = place end
-                    for place = length, cut + 1, -1 do list[place] = nil end
-                    either.encode(list)
-                    list[hole] = nil
-                    found[i] = #list
-                end
-                differ(format('a list of %d, cut to %d, without %d', length, cut, hole), shown(found[1]), shown(found[2]))
+    -- What `#` finds in a list that was longer, and gets one or two holes after the call.
+    for length = 1, 16 do for cut = 1, length do
+        for hole = 1, cut do for another = hole, cut do
+            local found = {}
+            for i, either in ipairs({ engine, library }) do
+                local list = {}
+                for place = 1, length do list[place] = place end
+                for place = length, cut + 1, -1 do list[place] = nil end
+                either.encode(list)
+                list[hole], list[another] = nil, nil
+                found[i] = #list
             end
-        end
-    end
+            differ(format('a list of %d, cut to %d, without %d and %d', length, cut, hole, another), shown(found[1]), shown(found[2]))
+        end end
+    end end
     for name, text in next, plain_texts do
         assert(compare(name, 'decode', escapes(text)), name)
         assert(answered('decode', escapes(text)), name .. ': the library has decoded it')
@@ -403,37 +401,58 @@ function replaced()
     return true
 end
 
--- A finalizer runs when something is allocated. This one uses the library too, and changes the list that is being encoded.
-function finalizers()
-    local long = rep('a long text ', 20)
-    local victim, states, inside, during = {}, {}, false, 0
-    local function keep() states[library.encode(victim)] = true end
-    local function watch()
-        setmetatable({}, { __gc = function()
-            if inside then
-                during = during + 1
-                engine.decode(engine.encode({ long, { long .. '\n' } }))
-                for i = during % 2 + 1, #victim, 2 do victim[i] = during end
-                keep()
-            end
-            watch()
-        end })
-    end
-    watch()
-    -- With little in use, collections are frequent.
+-- Calls `work` in a finalizer, as soon as garbage is collected again. Only some allocations do that. The growth of a table does
+-- not, but it counts: the first allocation after much of it collects everything.
+local function soon(work)
     in_use = nil
-    for _ = 1, 300 do
-        for i = 1, 100 do victim[i] = { long .. i } end
-        states = {}
-        keep()
-        for _ = 1, 10 do
-            inside = true
-            local encoded = engine.encode(victim)
-            inside = false
-            -- It shows the list as it was at one moment.
-            if not states[encoded] then error('encoded while it changed: ' .. encoded, 0) end
-        end
+    collectgarbage()
+    setmetatable({}, { __gc = work })
+end
+local GROWTH = 1 << 18
+
+-- A finalizer that uses the library too, and changes the list that is being encoded.
+function finalizers_in_encode()
+    local long = rep('a long text ', 200)
+    local function encode(count, type_too)
+        local victim, calls, after = {}, 0, nil
+        for i = 1, count do victim[i] = { 'item ' .. i } end
+        local before = library.encode(victim)
+        soon(function()
+            engine.decode(engine.encode({ 1, long .. '\n' }))
+            for i = 1, count do victim[i] = { 'another ' .. i } end
+            after = library.encode(victim)
+            if type_too then globals.type = function(value) calls = calls + 1 return type(value) end end
+        end)
+        local grown = {}
+        for i = 1, GROWTH do grown[i] = i end
+        local encoded = engine.encode(victim)
+        globals.type = type
+        assert(after, 'no finalizer ran')
+        return encoded, before, after, calls
     end
-    assert(during > 0, 'no finalizer ran in encode')
+    -- The text of a short list is ready before anything is allocated.
+    local encoded, before = encode(5)
+    differ('a short list', encoded, before)
+    -- Before a long one is read to its end, something is. Then everything that the finalizer did counts.
+    local encoded, _, after = encode(200)
+    differ('a long list', encoded, after)
+    local encoded, _, after, calls = encode(200, true)
+    differ('a long list and another type', encoded, after)
+    assert(calls > 0, 'the other type is not noticed')
+    return true
+end
+
+-- A finalizer that decodes while a text with escapes is decoded, between two of its parts.
+function finalizers_in_decode()
+    local function part(letter) return rep(letter, 3000) end
+    local outer = '["' .. part('a') .. '\\n",' .. rep('1,', GROWTH) .. '"' .. part('b') .. '\\n","' .. part('c') .. '\\n"]'
+    local inner, kept = '["\\n' .. part('e') .. '"' .. rep(',"' .. part('d') .. '"', 100) .. ']', nil
+    soon(function() kept = engine.decode(inner) end)
+    local decoded = engine.decode(outer)
+    assert(kept, 'no finalizer ran')
+    for i, wanted in next, { part('a') .. '\n', 1, [GROWTH + 1] = 1, [GROWTH + 2] = part('b') .. '\n', [GROWTH + 3] = part('c') .. '\n' } do
+        differ('part ' .. i, shown(decoded[i]), shown(wanted))
+    end
+    differ('decoded in the finalizer', shown(kept), shown(library.decode(inner)))
     return true
 end

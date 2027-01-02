@@ -6,7 +6,7 @@
     "wabt 7c8c1043fcf26dec415eafd97780737cd98be32b",
     "node v24.19.0"
   ],
-  "packed": "69daed23871365f5803805f221b4fde08161bfeb80ac31dea271811c0083b24d",
+  "packed": "8df0318e341f5b9cf3472655c63d76d7f878d457170dcd06b95387f69e0e6fae",
   "sources": {
     "crates/lua-box/guest/Cargo.lock": "96e3422ce6df689c126627fa7c3f56695e368a150cc19277778fcd73df14c579",
     "crates/lua-box/guest/Cargo.toml": "8640a4fb9f161e1f6fdf3dcddf72fb5dcfb5af7e9710c1a10499c48cb1ffc75a",
@@ -61,7 +61,7 @@
     "crates/lua-src-terminal/lua-5.4.9/lprefix.h": "626785d4eda75e9435f0ac21a780ae3b11f8b27dc36934e637a5c2305f906531",
     "crates/lua-src-terminal/lua-5.4.9/lrisu.c": "2ad79b10f6da64e23ac0bd349539aa0aa37340315fc41b883da934bee7fe8ec7",
     "crates/lua-src-terminal/lua-5.4.9/lrisu.h": "ef023637e9054c7a81a577a8739d423da31e61220388b3767be1851240782799",
-    "crates/lua-src-terminal/lua-5.4.9/lrisujson.c": "8ea555aeddddec40914d9dabf47da2deaff7619271b559b122c0f01dd7923b0c",
+    "crates/lua-src-terminal/lua-5.4.9/lrisujson.c": "b368a68b16994c14df5534d1be3e6b695022e0daaa614d2cb3a585d22eeab174",
     "crates/lua-src-terminal/lua-5.4.9/lstate.c": "c27c9920c6b98b7f22896fb9ac8a3276a97af465b11ace8e40779cfed9b9e607",
     "crates/lua-src-terminal/lua-5.4.9/lstate.h": "4f91fc9fce3c4f8a45f0cc3d98be9318e870c9dc3606abc2c9db024dfe991b18",
     "crates/lua-src-terminal/lua-5.4.9/lstring.c": "525fb6317098bb40c757659efebbc830c7c0408b83e65bc391d1293ad188a200",

@@ -26,7 +26,8 @@ macro_rules! contract_tests {
             keys_compare_as_js_does, texts_keep_their_units);
         contract_tests!($engine, json: the_engine_answers_ordinary_json_as_the_library_does, the_library_gets_all_other_json,
             json_by_chance_is_the_same, what_a_script_replaced_reaches_the_library, a_finalizer_can_change_what_is_encoded,
-            a_long_json_call_stops_in_its_middle, json_takes_no_more_memory_than_the_library);
+            a_finalizer_can_decode_in_a_decode, a_long_json_call_stops_in_its_middle, json_takes_no_more_memory_than_the_library,
+            a_circle_behind_a_long_text_can_be_caught);
         contract_tests!($engine, promises: values_and_promises_act_as_the_recorded_scripts_did);
     };
     ($engine:expr, $part:ident: $($name:ident),*) => { $(#[test] fn $name() { contract::$part::$name($engine); })* };

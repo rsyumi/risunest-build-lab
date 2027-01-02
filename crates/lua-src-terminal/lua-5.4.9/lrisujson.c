@@ -35,7 +35,7 @@
 */
 
 
-/* Deeper values, and with them all circles, are left to the library. */
+/* Deeper values are left to the library. */
 #define MAXDEPTH	100
 
 /* Bytes of a text that are read between two checkpoints. */
@@ -213,6 +213,7 @@ typedef struct Encoder {
   lua_State *L;
   int seen;  /* see 'original' */
   int box;  /* stack index of the box of 'b', or 0 */
+  const void *path[MAXDEPTH];  /* the tables around the value */
   luaL_Buffer b;
 } Encoder;
 
@@ -320,11 +321,8 @@ static int putvalue (Encoder *E, int depth) {
 }
 
 
-/*
-** The length of the array at 't' if its keys are 1 to n and nothing else, or
-** 0.
-*/
-static lua_Unsigned arraylength (lua_State *L, int t) {
+/* Whether the keys of the table at 't' are 1 to n and nothing else. */
+static int isarray (lua_State *L, int t) {
   lua_Integer count = 0, last = 0;
   lua_pushnil(L);
   while (lua_next(L, t)) {
@@ -335,31 +333,35 @@ static lua_Unsigned arraylength (lua_State *L, int t) {
     if (i > last) last = i;
     count++;
   }
-  if (count != last) return 0;
-  /* The library asks Lua for the length. That can move the border that Lua
-     finds when the same table has a hole later. */
-  return lua_rawlen(L, t);
+  return count == last;
 }
 
 
 static int puttable (Encoder *E, int depth) {
   lua_State *L = E->L;
-  int t = lua_gettop(L);
+  int i, t = lua_gettop(L);
   if (!original(L, &E->seen, ATABLE) || lua_getmetatable(L, t) ||
       !lua_checkstack(L, LUA_MINSTACK))
     return ODD;
+  E->path[depth] = lua_topointer(L, t);
+  for (i = 0; i < depth; i++) {
+    if (E->path[i] == E->path[depth]) return ODD;  /* a circle */
+  }
   lua_risu_pollnow(L);  /* 'lua_next' can pass many empty places */
   if (lua_rawgeti(L, t, 1) != LUA_TNIL) {
-    lua_Unsigned i, n;
+    lua_Integer n;
     lua_pop(L, 1);
-    n = arraylength(L, t);
-    if (n == 0) return ODD;
-    for (i = 1; i <= n; i++) {
-      must(put(E, (i == 1) ? "[" : ",", 1));
-      lua_rawgeti(L, t, (lua_Integer)i);
+    if (!isarray(L, t)) return ODD;
+    /* The library asks for the length, and reads the place behind the last
+       item. Either can move the border that Lua finds later, when the table
+       has holes. */
+    (void)lua_rawlen(L, t);
+    for (n = 1; lua_rawgeti(L, t, n) != LUA_TNIL; n++) {
+      must(put(E, (n == 1) ? "[" : ",", 1));
       must(putvalue(E, depth + 1));
       lua_pop(L, 1);
     }
+    lua_pop(L, 1);
     return put(E, "]", 1);
   }
   else {  /* the nil is the key before the first one */
@@ -419,6 +421,7 @@ static int encode (lua_State *L) {
     luaL_buffinitsize(L, &E.b, 4 * LUAL_BUFFERSIZE);
     E.box = 2;
     E.seen = 0;  /* a finalizer may have run */
+    if (!original(L, &E.seen, ANYVALUE)) return 0;
     lua_pushvalue(L, 1);
     end = putvalue(&E, 0);
   }
@@ -481,8 +484,8 @@ static int literal (Decoder *D, const char *word, size_t n) {
 
 /*
 ** 'tonumber' of all up to the next delimiter. Short integers are read here. Of
-** a very long number only the start is read, and then the same as of a longer
-** word holds.
+** 64 bytes or more only the first 63 are read. What follows is then no
+** delimiter, and what reads on gives up.
 */
 static int numeral (Decoder *D) {
   char s[64];
