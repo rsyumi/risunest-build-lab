@@ -17097,8 +17097,8 @@
     {
       "path": "src-tauri/src/native_script/input_tests.rs",
       "mode": "100644",
-      "bytes": 85056,
-      "sha256": "be53b2b328f33540a9ae8ee3ead24d50b49c8fc3a43020dfd1857b22409dee70"
+      "bytes": 85092,
+      "sha256": "68a2e81e6820eb7f0f53e8d95fcd2c0d1e1c841b856197a26e1e8796b9552b3f"
     },
     {
       "path": "src-tauri/src/native_script/lua_broken_engine_tests.rs",
@@ -36363,8 +36363,8 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 137048,
-      "sha256": "143ac99213015541ab33314c08a35a8df873492719f1bd8b5701b88bb01e218b"
+      "bytes": 138709,
+      "sha256": "4c4a582a365c6e7486027bdf9510450abc307beb8e748e42a531439becd9ac09"
     },
     {
       "path": "tests/native/app-run/device/app.mjs",
@@ -36537,8 +36537,8 @@
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 24387,
-      "sha256": "1a4d2a274b7ae28e26b12bc951f9ae80dd74c1a0a8408a8ef735ab08a3090548"
+      "bytes": 24801,
+      "sha256": "7b40a0af10db26020fb544d6038c79967d18ff27cab0cd4920bdeb4291dfa9cb"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",

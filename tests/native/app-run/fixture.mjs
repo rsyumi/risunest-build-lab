@@ -104,6 +104,15 @@ end`),
     ],
 })
 
+/** A character whose Lua script works on every question for a while. */
+export const working = () => character('working', 'Working', [chat('working-chat', 'Working chat', longChat('ZK', 6), { scriptstate: { $asked: 'x' } })], {
+    triggerscript: [lua(`function onInput(id)
+    local from = os.clock()
+    while os.clock() - from < 3 do end
+    setChatVar(id, "asked", getChatVar(id, "asked") .. "x")
+end`)],
+})
+
 /** A module whose tools come from the synthetic server. */
 export const toolModule = origin => ({ id: 'app-run-tools', name: 'Synthetic tools', description: '', mcp: { url: `${origin}/mcp` } })
 

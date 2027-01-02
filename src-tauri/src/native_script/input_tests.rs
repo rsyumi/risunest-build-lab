@@ -628,6 +628,7 @@ fn writing_card() -> (tempfile::TempDir, PersistentStore) {
         chat["scriptstate"] = json!({ "$mine": "1", "$same": "old", "$theirs": "old" });
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
             {"type": "v2SetAuthorNote", "value": "Script note.", "valueType": "value", "indent": 0},
+        ])), stored_trigger(json!([
             {"type": "triggerlua", "code": r#"
                 function onInput(id)
                     setChatVar(id, 'mine', getChatVar(id, 'mine') .. '+')

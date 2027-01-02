@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { until } from './app.mjs'
 import { charxModule, pngCard, pngChunks, risupPreset } from './files.mjs'
-import { distant, edited, emotions, farBookmarks, feeling, foldered, hookPlugin, kept, keptModule, localToolModule, notePlugin, pictures, pixel, stalledPlugin, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
+import { distant, edited, emotions, farBookmarks, feeling, foldered, hookPlugin, kept, keptModule, localToolModule, notePlugin, pictures, pixel, stalledPlugin, templated, templates, token, tokenPattern, toolModule, translatedChats, working } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
 export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
@@ -1785,6 +1785,28 @@ const cards = [
         await both()
         return { counts: (await s.ranOnRoute(mark)).counts }
     }],
+    ['7.9 a card works on a question while another chat is written', async s => {
+        if (s.route !== 'native') return { skipped: true }
+        const { message } = await s.conversation('second', 'second-c')
+        await s.at('working', 'working-chat')
+        const mark = s.mark()
+        const writes = async () => {
+            const stage = await until(() => s.app.ipc.slice(mark).find(({ command }) => command === 'native_script_input'), 'the card at work')
+            const { revision } = await s.app.invoke('pds_commit', { assetAliases: [], commit: { expectedRevision: await s.app.invoke('pds_read_revision'),
+                conversations: [{ type: 'replace-range', characterId: 'second', conversationId: 'second-c', start: message.length, deleteCount: 0,
+                    messages: [{ role: 'user', data: 'WRITTENASIDE without a reply.', chatId: 'c-aside', time: 1 }] }] } })
+            assert.equal(stage.answer, undefined, 'the card still works on the question')
+            return revision
+        }
+        const [result, written] = await Promise.all([exchange(s, { character: 'working', chat: 'working-chat', question: 'What did you work on?', label: 'WORKEDREPLY' }), writes()])
+        assert.equal((await s.conversation('working', 'working-chat')).scriptstate.$asked, 'xx', 'the card worked once')
+        const aside = await s.conversation('second', 'second-c')
+        unchanged(aside.message, message)
+        assert.equal(aside.message.length, message.length + 1)
+        await s.at('second', 'second-c')
+        await s.shown('WRITTENASIDE')
+        return { written, counts: result.counts }
+    }],
 ]
 
 const localTools = [
@@ -2326,7 +2348,7 @@ export const groups = [
         sdProvider: 'openai-compat', openaiCompatImage: { url: `${origin}/v1/images/generations`, key: 'sk-synthetic', model: 'app-run-image', size: '1024x1024', quality: 'auto' } } }), checks: views },
     { id: 'images', short: true, options: origin => ({ root: { useStreaming: false }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
         customProxyRequestModel: 'gemini-app-run', outputImageModal: true } }), checks: images },
-    { id: 'cards', short: true, options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'] } }), checks: cards },
+    { id: 'cards', short: true, options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'] }, more: [working()] }), checks: cards },
     { id: 'local', options: () => ({ root: { modules: [localToolModule], enabledModules: ['app-run-tools'] } }), checks: localTools },
     { id: 'stalled', options: () => ({ root: { plugins: [stalledPlugin] } }), checks: stalled },
     { id: 'receive', checks: receives },
