@@ -18,14 +18,14 @@
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/process/request/request.ts": "f697ecc47792ed4c0a23939f863532534c8842e4f9174c76aeaf0e2abb4f3fff",
+    "src/ts/process/request/request.ts": "cb0865ac7d01352fc963e2445e0339d04c9a76aa217a2278ae202e0038662383",
     "src/ts/storage/database.svelte.ts": "8bb001313b541bccd29e545e679009f69721fa39833c6a32c1f5dd46e93581a4",
     "src/ts/characters.ts": "3814f7a2bf9bbe3d89a9273beea796cb738acacb3072d139ea7af4213f22c4ad",
     "src/ts/storage/effectiveIdentityState.ts": "3090d1240687f6cad551ff79801b33c79a4407b02e76f1c4eaea46be88913a18",
     "src/ts/process/nativeHostCapture.ts": "dda6d0393230043671f117cbd65b70c49db54c3e494212e3bb613d1661a621f3",
     "src/ts/process/regexExecutionPlan.ts": "0eb3785780dece191269684f90206574316ab2d22be296731fb3905f6ea58d29",
     "src/ts/process/lorebook.svelte.ts": "e59debdc5afb09c76c9244a8dc406c72eadea05111c3caad4eabab9375136fda",
-    "src/ts/storage/deviceSettings.ts": "23d636cf0cc2be3cd114edcfa7e11f129b8143795af4ea9a5d58e27867f1680d",
+    "src/ts/storage/deviceSettings.ts": "c43771f599cf7543f9a44a3390dd468f52a9baf629a621c3a3eacccc7fb63d51",
     "src/ts/storage/recoveryMode.svelte.ts": "44119e48854ad12f3987c0810e163d299a6f3f76a3b00efed95cc1d752838e76",
     "src/ts/process/historyWindowGeneration.ts": "e65dfe7fb4bc57ecc47463bd6faa6da0752285af83576128598db4dd4aea913e",
     "src/ts/process/historyWindowSelection.ts": "4d06cd88b394cf4e9185bd52eb3835c59d85ea2e72d7268cea9300492fb42b1d",
@@ -670,6 +670,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

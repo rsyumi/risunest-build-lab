@@ -34977,8 +34977,8 @@
     {
       "path": "tests/fixtures/rust-core/prompt/ollama-text.expected.json",
       "mode": "100644",
-      "bytes": 1004865,
-      "sha256": "e0dabda06abf7737fbb5cd227a5d1cb0d38f1ba6117c683e039c2946c90422b2"
+      "bytes": 1004995,
+      "sha256": "67f53e14a44d0791db9cc5ad5ae30b09c3f2043898ba4dfd0a14a438ec1f966c"
     },
     {
       "path": "tests/fixtures/rust-core/prompt/send.cases.json",
@@ -34989,8 +34989,8 @@
     {
       "path": "tests/fixtures/rust-core/prompt/send.expected.json",
       "mode": "100644",
-      "bytes": 1279390,
-      "sha256": "cb130f766a169bc1d005557c9a9ba9a8413db3b64367f926517369b2f1884aa9"
+      "bytes": 1279520,
+      "sha256": "cf7083152e91c2e0f83a1c20efd5f004cd48fa0c136c151c446460909b98964a"
     },
     {
       "path": "tests/fixtures/rust-core/prompt/settings.cases.json",
@@ -35001,8 +35001,8 @@
     {
       "path": "tests/fixtures/rust-core/prompt/settings.expected.json",
       "mode": "100644",
-      "bytes": 851145,
-      "sha256": "99780a4d87e603a444dd2dbdc7fbb76e76a3801b7e4ac2995850ad6c733e4768"
+      "bytes": 853655,
+      "sha256": "edc3305f6f854677db57ce256932e3c1bb60a4bebc11c25d37b42a9b4b892ad7"
     },
     {
       "path": "tests/fixtures/rust-core/provider/ollama-editoutput.cases.json",

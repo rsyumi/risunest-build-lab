@@ -4,15 +4,15 @@
   "fixtureSha256": "87d1c4ac6132a2ba4608da631692e38c3674eb27505ffbc3d4f301f42e605590",
   "tsSourceSha256": {
     "src/ts/characters.ts": "3814f7a2bf9bbe3d89a9273beea796cb738acacb3072d139ea7af4213f22c4ad",
-    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122",
+    "src/ts/storage/database.svelte.ts": "8bb001313b541bccd29e545e679009f69721fa39833c6a32c1f5dd46e93581a4",
     "src/ts/storage/effectiveIdentityState.ts": "3090d1240687f6cad551ff79801b33c79a4407b02e76f1c4eaea46be88913a18",
     "src/ts/storage/persistentDataStoreFactory.ts": "70c4759b3a431b149d4045323bc81d480f05ffeaa48673ee64b198db158b98a7",
     "src/ts/storage/indexedDbPersistentDataStore.ts": "d866fe9bce061a770b3b7d77e49f81401e396970be00cbd610c8f09ce801774f",
-    "src/ts/storage/persistentDataRuntime.svelte.ts": "32ea48960440f9e2f7ca03f9e5218cbd338809d45233ff8664c79895df54754b",
-    "src/ts/storage/persistentDataRuntime.ts": "3339a1b0fd56009ff4e5d05e087cb02d75809663c8b8c708862fc0709301e715",
-    "src/ts/storage/saveCoordinator.ts": "7a1a8d1dff3cffeac96944070881104790305f9b9bb7a9d7495170d9ccf003b6",
+    "src/ts/storage/persistentDataRuntime.svelte.ts": "d21ab7767161a202537d2b81ba1449622403af0e8e262a0eb06a103a0528263f",
+    "src/ts/storage/persistentDataRuntime.ts": "9fc598603c9061fbf575b76f7162628e12f6dbc0d883d6a91e5a59f8108e3b0a",
+    "src/ts/storage/saveCoordinator.ts": "1e394c5cc176685a2746f948860ab9820be49866f913010498b2f7f7e2a18e8a",
     "src/ts/storage/persistentBootstrap.ts": "fc1ab329f59ddbb827ce5083aab5ae86d1effc1a9b881331484e0dcb0d5bcdf8",
-    "src/ts/storage/databasePreparation.ts": "c9c5d9c73904615bd067f96ae9475729c2cc6b3982020b71736edf89cf00670c",
+    "src/ts/storage/databasePreparation.ts": "a6c0c2d1cf290d9430a6252b9738e33a2496096d0e4257897e33f965c485d302",
     "src/ts/storage/workingSetCatalog.ts": "27cfb7cc000fb30effd738561ae386bd18cb6092bf7cd99251e19e84292a6381"
   },
   "node": "v24.12.0",
@@ -647,6 +647,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],
@@ -9442,6 +9447,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -10240,6 +10250,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -11039,6 +11054,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -11837,6 +11857,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -12635,6 +12660,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -13818,6 +13848,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -14598,6 +14633,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -16930,6 +16970,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -17722,6 +17767,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -18509,6 +18559,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -19296,6 +19351,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -20083,6 +20143,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -20812,6 +20877,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -21648,6 +21718,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -23207,6 +23282,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -25159,6 +25239,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
@@ -27196,6 +27281,11 @@
                   "action": "loadout",
                   "ctrl": true,
                   "key": "o"
+                },
+                {
+                  "action": "chatSearch",
+                  "ctrl": true,
+                  "key": "f"
                 }
               ],
               "hypaCustomSettings": {
