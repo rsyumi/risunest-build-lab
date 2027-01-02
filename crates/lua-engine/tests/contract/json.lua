@@ -189,7 +189,7 @@ local odd_texts = {
     ['not a number'] = '-', ['another number'] = '1-1', ['a number and more'] = '1 12', ['no number'] = '.5', ['a word'] = 'nul',
     ['a longer word'] = 'nulls', ['a word in capitals'] = 'True', ['no value'] = ',', ['two commas'] = '[1,,2]', ['a zero byte'] = '1\0',
     ['a space that is none'] = '\v1', ['a number of 64 bytes'] = rep('1', 64), ['a word of infinity'] = '-inf',
-    ['no key'] = '{1:2}', ['no colon'] = '{"a" 1}', ['no value after the colon'] = '{"a":}', ['a comma in an object'] = '{,}',
+    ['no key'] = '{1:2}', ['a key without its first quote'] = '{1a":2}', ['no colon'] = '{"a" 1}', ['no value after the colon'] = '{"a":}', ['a comma in an object'] = '{,}',
     ['the other bracket'] = '[1}', ['the other brace'] = '{"a":1]', ['150 tables in each other'] = rep('[', 150) .. rep(']', 150),
     ['no comma in an object'] = '{"a":true 1"b":2}', ['another sign than the colon'] = '{"a" 11}',
     ['a control character'] = '"a\nb"', ['a control character for the end'] = '"a\n', ['a zero byte in a text'] = '"a\0b"', ['a control character after an escape'] = '"\\na\1"',

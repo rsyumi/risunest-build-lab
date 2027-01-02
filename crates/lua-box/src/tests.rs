@@ -299,16 +299,18 @@ fn an_idle_engine_gives_back_what_it_does_not_use() {
     assert_eq!(run(&mut engine, LARGE), Ok(Outcome::Loaded));
     let fresh = account.used();
     let mut idle = Vec::new();
-    for count in ["20000", "15000", "20000"] {
+    // What a run needs depends on where the collector stands. The first run needs 19 to 27 MiB, so it shows that naming what
+    // is free takes no memory of its own, which would be about 50 more.
+    for (count, needed) in [("6000", 10..50), ("20000", 36..200), ("15000", 36..200), ("20000", 36..200)] {
         account.most.store(0, SeqCst);
         let first = called(&mut engine, "large", &[count]);
         assert_eq!(first, called(&mut boxed_with(LARGE), "large", &[count]));
-        // A run that needs much. Naming what is free takes no memory of its own.
         let most = account.most.load(SeqCst) / MIB;
-        assert!((36..100).contains(&most), "{most} MiB");
+        assert!(needed.contains(&most), "{most} MiB for {count}");
         idle.push(account.used());
         // A small run finds its space without what is away.
-        assert_eq!(called(&mut engine, "look", &[]), said(&format!(". 1 {} {}", &format!(" {count}")[1..], (1..count.parse::<u64>().unwrap()).sum::<u64>())));
+        let last = format!(" {count}");
+        assert_eq!(called(&mut engine, "look", &[]), said(&format!(". 1 {} {}", &last[last.len() - 5..], (1..count.parse::<u64>().unwrap()).sum::<u64>())));
         assert_eq!(account.used(), *idle.last().unwrap());
     }
     assert!(idle.iter().all(|used| *used < fresh + 2 * MIB), "{fresh} bytes, and then {idle:?}");

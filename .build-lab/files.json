@@ -6765,8 +6765,8 @@
     {
       "path": "crates/lua-box/src/tests.rs",
       "mode": "100644",
-      "bytes": 39955,
-      "sha256": "3b00918816aa2bfdeb33a8b4e39a88ae25d996aa29aee0079d9a94cf51cf3c43"
+      "bytes": 40180,
+      "sha256": "5ba641b81b4d8d2a1deaa31dc384b92ec579ddd5224d4863bb93588e8fd242d9"
     },
     {
       "path": "crates/lua-box/src/watch.rs",
@@ -6831,8 +6831,8 @@
     {
       "path": "crates/lua-engine/tests/contract/json.lua",
       "mode": "100644",
-      "bytes": 23174,
-      "sha256": "84d07060bc4c341823e9ed1a874523c66bd5428a94f60aadd38ed32463e7b1fc"
+      "bytes": 23221,
+      "sha256": "3c99e1f52708de7a914cdf09b66d5f5bfb4d468a4b635dac450df83548dfb9e0"
     },
     {
       "path": "crates/lua-engine/tests/contract/json.rs",
