@@ -40,10 +40,13 @@ pub fn a_long_json_call_stops_in_its_middle(engine: &dyn Engine) {
             let outcome = script.0.run(Call::Handler { name: &units("run"), arguments: &[] }, time, &Cancellation::default());
             (outcome, started.elapsed())
         };
-        let (outcome, whole) = run(TIME);
-        assert_eq!(outcome, Ok(done()), "{what}");
-        // Another process can hold up one of the tries.
-        let stopped = (0..10).any(|_| matches!(run(whole / 4), (Ok(Outcome::Terminal(Terminal::Deadline)), taken) if taken < whole * 3 / 4));
+        // Something else can hold up any of the runs, so the fastest counts.
+        let mut whole = (0..3).map(|_| { let (outcome, taken) = run(TIME); assert_eq!(outcome, Ok(done()), "{what}"); taken }).min().unwrap();
+        let stopped = (0..10).any(|_| {
+            let (outcome, taken) = run(whole / 4);
+            if outcome == Ok(done()) { whole = taken; }
+            outcome == Ok(Outcome::Terminal(Terminal::Deadline)) && taken < whole * 3 / 4
+        });
         assert!(stopped, "{what}: a call of {whole:?} did not stop after a quarter of that");
     }
 }
