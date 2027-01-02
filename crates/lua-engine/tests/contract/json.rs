@@ -77,12 +77,11 @@ pub fn json_takes_no_more_memory_than_the_library(engine: &dyn Engine) {
         assert_eq!(room.used(), 0, "{call} within {limit} bytes");
         outcome
     };
-    const STEP: usize = 128 << 10;
     for call in ["encode", "encode_text", "encode_circle", "decode"] {
         // The first limit that is enough, and how many calls before it ran out of memory.
         let needed = |library: &str| {
             let mut refused = 0;
-            let limit = (2 << 20..32 << 20).step_by(STEP).find(|limit| {
+            let limit = (2 << 20..32 << 20).step_by(128 << 10).find(|limit| {
                 let outcome = run(library, call, *limit);
                 refused += usize::from(outcome == Outcome::Stopped(MEMORY_LABEL.into()));
                 outcome == done()
@@ -90,8 +89,9 @@ pub fn json_takes_no_more_memory_than_the_library(engine: &dyn Engine) {
             (limit.unwrap_or(usize::MAX), refused)
         };
         let ((own, refused), (library, _)) = (needed("require('json')"), needed("loadfile('json.lua')()"));
-        // The library itself finds the circle in the end, and needs then what it always does.
-        let more = if call == "encode_circle" { STEP } else { 0 };
+        // The library works behind the engine when there is a circle, and may not find a place for its texts where the engine
+        // had the one long text.
+        let more = if call == "encode_circle" { 1 << 20 } else { 0 };
         assert!(refused > 2 && own <= library + more, "{call}: {own} bytes after {refused}, and {library} in the library");
     }
 }

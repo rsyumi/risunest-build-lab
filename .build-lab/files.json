@@ -6837,8 +6837,8 @@
     {
       "path": "crates/lua-engine/tests/contract/json.rs",
       "mode": "100644",
-      "bytes": 6609,
-      "sha256": "e37008a4b7d48d043bb2dc66c73fcb65d77260aaebc8e4fc5ac1060271aad264"
+      "bytes": 6648,
+      "sha256": "0ca4ad578e45a68df909aa15ccd2025045b9a7aa640608d8a13473b832629b84"
     },
     {
       "path": "crates/lua-engine/tests/contract/mod.rs",
