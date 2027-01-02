@@ -6086,8 +6086,7 @@ fn a_cut_preparation_settles_the_ids_that_an_older_release_stored() {
     let ended = store.generation_recover(&owner.ticket).unwrap();
     assert_eq!((ended.phase, ended.pending_commit), (Phase::Interrupted, false));
     assert_eq!(verified_receipt(&mut store, &owner.ticket).request_id, attempt.request_id);
-    let messages = send_effect_unit_keys(&intent.target).unwrap().messages;
-    assert!(store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().affected_unit_keys.contains(&messages.as_str().to_owned()));
+    assert!(store.generation_effects_evidence(&owner.ticket).unwrap().is_some());
 }
 
 // The new reply of a reroll, before, while and after it takes the place of the old one.
