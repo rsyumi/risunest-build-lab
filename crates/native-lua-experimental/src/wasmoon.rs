@@ -1,7 +1,7 @@
 //! The main-thread Wasmoon engine profile: its injected globals, the JS string crossing and the listener and handler
 //! entries.
+use super::{HostValue, InteractionReply, ValueLimits};
 use mlua::{ffi, Function, Lua, MultiValue, TerminalReason, Value};
-use risunest_lua_engine::{js_string_bytes, js_string_units, GateArgument, HostValue, InteractionReply, ValueLimits, LIMIT_LABEL, SCRIPT_ERROR};
 use std::{cell::RefCell, ffi::c_int, rc::Rc, sync::OnceLock, time::Instant};
 
 const PRELUDE: &str = include_str!("wasmoon_prelude.lua");
@@ -30,11 +30,47 @@ unsafe extern "C-unwind" fn new_array(state: *mut ffi::lua_State) -> c_int {
     1
 }
 
+/// The bytes Wasmoon's `lua_pushstring` receives for a JS string: Emscripten 3.1 `stringToUTF8Array`, which pairs
+/// any surrogate unit with the unit after it (0 past the end), then the C string ends at the first NUL byte.
+pub fn js_string_bytes(units: &[u16]) -> Vec<u8> { emscripten_utf8(units, true) }
+
+/// The bytes Wasmoon's `loadString` compiles for a JS string: those of [`js_string_bytes`] without the end at a NUL.
+pub fn js_source_bytes(units: &[u16]) -> Vec<u8> { emscripten_utf8(units, false) }
+
+fn emscripten_utf8(units: &[u16], until_nul: bool) -> Vec<u8> {
+    let mut output = Vec::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let mut point = units[index] as u32;
+        if (0xd800..=0xdfff).contains(&point) {
+            index += 1;
+            let next = units.get(index).copied().unwrap_or(0) as u32;
+            point = 0x10000 + ((point & 0x3ff) << 10) + (next & 0x3ff);
+        }
+        index += 1;
+        if point == 0 && until_nul { break; }
+        if point < 0x80 { output.push(point as u8); }
+        else if point < 0x800 { output.extend([0xc0 | (point >> 6) as u8, 0x80 | (point & 63) as u8]); }
+        else if point < 0x10000 {
+            output.extend([0xe0 | (point >> 12) as u8, 0x80 | (point >> 6 & 63) as u8, 0x80 | (point & 63) as u8]);
+        } else {
+            output.extend([0xf0 | (point >> 18) as u8, 0x80 | (point >> 12 & 63) as u8, 0x80 | (point >> 6 & 63) as u8,
+                0x80 | (point & 63) as u8]);
+        }
+    }
+    output
+}
+
+/// The JS string Wasmoon reads from a Lua string's bytes.
+pub fn js_string_units(bytes: &[u8]) -> Vec<u16> { super::value_input::wasmoon_text(bytes) }
+
+/// A host argument as the gate of an unsupported host function sees it.
+#[derive(Debug, PartialEq)]
+pub enum GateArgument { Nil, Boolean(bool), Number(f64), String(Vec<u8>), Other }
+
 pub(super) struct Profile {
     pub listen: Function,
     pub handle: Function,
-    /// Runs after a source, within its limits.
-    pub end_source: Function,
     pub host_promise: Function,
     pub interaction: Function,
     /// `timer(due)`: a pending promise the prelude settles with `true` once its wait for `due` returned.
@@ -43,12 +79,10 @@ pub(super) struct Profile {
 }
 
 /// Records the first decline and retires the VM, so a protected call cannot continue past it.
-pub(super) fn decline_error(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, label: &str) -> mlua::Error {
-    let mut end = label.len().min(LABEL_BYTES);
-    while !label.is_char_boundary(end) { end -= 1; }
-    let label = &label[..end];
+pub(super) fn decline_error(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, label: &[u8]) -> mlua::Error {
+    let label = String::from_utf8_lossy(&label[..label.len().min(LABEL_BYTES)]).into_owned();
     let mut current = slot.borrow_mut();
-    if current.is_none() { *current = Some(label.to_owned()); }
+    if current.is_none() { *current = Some(label.clone()); }
     drop(current);
     lua.retire_terminal(TerminalReason::Cancelled);
     mlua::Error::runtime(format!("unsupported: {label}"))
@@ -68,18 +102,16 @@ pub(super) fn is_memory_error(error: &mlua::Error) -> bool {
 fn host_message(error: &mlua::Error) -> String {
     match error {
         mlua::Error::CallbackError { cause, .. } | mlua::Error::WithContext { cause, .. } => host_message(cause),
-        mlua::Error::RuntimeError(text) => text.strip_prefix(SCRIPT_ERROR).unwrap_or(text).to_owned(),
-        error => risunest_lua_engine::diagnostic(error),
+        mlua::Error::RuntimeError(text) => text.strip_prefix("lua-script-error:").unwrap_or(text).to_owned(),
+        error => super::diagnostic(error),
     }
 }
 
-static CLOCK_START: OnceLock<Instant> = OnceLock::new();
-
 /// `os.clock()`: the seconds since its first call in the process, as every engine of the page shares one Wasm module.
-fn elapsed() -> f64 { CLOCK_START.get_or_init(Instant::now).elapsed().as_millis() as f64 / 1000.0 }
-
-/// Lets `os.clock()` count from `at`, for a process that is not the only one with engines. The first start stays.
-pub fn start_clock(at: Instant) { let _ = CLOCK_START.set(at); }
+fn elapsed() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as f64 / 1000.0
+}
 
 pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<std::cell::Cell<usize>>,
     panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)], wait_until: Function, engine_ms: Function,
@@ -87,7 +119,7 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     let decline_slot = slot.clone();
     let decline_panicked = panicked.clone();
     let decline = lua.create_function(move |lua, label: mlua::LuaString| -> mlua::Result<()> {
-        super::guarded(lua, &decline_panicked, || Err(decline_error(lua, &decline_slot, &String::from_utf8_lossy(&label.as_bytes()))))
+        super::guarded(lua, &decline_panicked, || Err(decline_error(lua, &decline_slot, &label.as_bytes())))
     })?;
     let entry = entry.clone();
     let entry_panicked = panicked.clone();
@@ -100,7 +132,7 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     // A Lua string after a trip through a JS string.
     let text_panicked = panicked.clone();
     let js_text = lua.create_function(move |lua, text: mlua::LuaString| {
-        super::guarded(lua, &text_panicked, || lua.create_string(js_string_bytes(&js_string_units(&text.as_bytes()))))
+        super::guarded(lua, &text_panicked, || lua.create_string(js_string_bytes(&super::value_input::wasmoon_text(&text.as_bytes()))))
     })?;
     // Whether an error value is an allocation failure, and the text of one a host function raised. Lua raises an
     // allocation failure as its preallocated message, a Rust callback as an error value.
@@ -112,16 +144,15 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
         _ => (false, None),
     })))?;
     let clock = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(elapsed()))?;
-    let packed = lua.globals().get::<mlua::Table>("string")?.raw_get::<Value>("dump")? != Value::Nil;
     let traceback = lua.create_function(|lua, level: i64| lua.traceback(None, usize::try_from(level).unwrap_or(0)))?;
     let used_memory = lua.create_function(|lua, ()| Ok(lua.used_memory() as f64))?;
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
-    let (listen, handle, end_source, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
-        .call::<(Function, Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, host_error, loaders, wait_until,
-            engine_ms, read_date, clock, traceback, used_memory, packed))?;
+    let (listen, handle, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
+        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, host_error, loaders, wait_until,
+            engine_ms, read_date, clock, traceback, used_memory))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
-    Ok(Profile { listen, handle, end_source, host_promise, timer, interaction, null })
+    Ok(Profile { listen, handle, host_promise, timer, interaction, null })
 }
 
 // Wasmoon reads an array of choices or search texts. Ignore table metamethods and reject sparse or keyed lists.
@@ -142,7 +173,7 @@ pub(super) fn interaction_list(table: &mlua::Table, mut convert: impl FnMut(&Val
 
 pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, limits: ValueLimits, reply: InteractionReply)
     -> mlua::Result<(Option<u32>, Value, Option<&'static str>)> {
-    let limit = || decline_error(lua, slot, LIMIT_LABEL);
+    let limit = || decline_error(lua, slot, b"lua-host-limit");
     let mut room = limits.utf8_bytes;
     if let InteractionReply::Value(id, value) = reply {
         let mut room = limits;
@@ -191,7 +222,7 @@ fn host_value(lua: &Lua, value: HostValue, room: &mut ValueLimits, limit: &impl 
         }
         HostValue::Fields(fields) => {
             let table = lua.create_table()?;
-            for (name, value) in fields { table.raw_set(&*name, host_value(lua, value, room, limit)?)?; }
+            for (name, value) in fields { table.raw_set(name, host_value(lua, value, room, limit)?)?; }
             Value::Table(table)
         }
     })

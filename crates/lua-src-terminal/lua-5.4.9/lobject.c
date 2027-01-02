@@ -350,34 +350,13 @@ int luaO_utf8esc (char *buff, unsigned long x) {
 
 
 /*
-** Write the decimal digits of an integer, without the C library.
-*/
-static int integer2buff (lua_Integer n, char *buff) {
-  char digits[MAXNUMBER2STR];
-  lua_Unsigned rest = l_castS2U(n);
-  int len = 0;
-  int i = MAXNUMBER2STR;
-  if (n < 0) {
-    buff[len++] = '-';
-    rest = 0u - rest;
-  }
-  do {
-    digits[--i] = cast_char('0' + cast_int(rest % 10));
-    rest /= 10;
-  } while (rest != 0);
-  memcpy(buff + len, digits + i, MAXNUMBER2STR - i);
-  return len + MAXNUMBER2STR - i;
-}
-
-
-/*
 ** Convert a number object to a string, adding it to a buffer
 */
 static int tostringbuff (TValue *obj, char *buff) {
   int len;
   lua_assert(ttisnumber(obj));
   if (ttisinteger(obj))
-    len = integer2buff(ivalue(obj), buff);
+    len = lua_integer2str(buff, MAXNUMBER2STR, ivalue(obj));
   else {
     len = lua_number2str(buff, MAXNUMBER2STR, fltvalue(obj));
     if (buff[strspn(buff, "-0123456789")] == '\0') {  /* looks like an int? */

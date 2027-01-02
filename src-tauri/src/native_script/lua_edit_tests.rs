@@ -5,21 +5,17 @@ use super::lua_edit::{answer, answer_with_notice, copy_value, edit_effects, ir_l
     Records, RequestListenerNotice, RequestListenerNoticeSink, ScriptNotice, Status, EDIT_API, HOST_API, RECORD_API, TEST_PANIC};
 use super::lua_view::{Conversation, ConversationSnapshot, StoreSource};
 use super::lua_variables::{BindingPolicy, VariableFinish};
-use super::lua_engines;
 use super::lua_scalar_adapter::SCALAR_API;
 use crate::persistent_store::{script_access::Target, PersistentStore};
 use risunest_ir::chat::{MessageRole, PromptMessage};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, ScriptMode,
     TriggerMode};
 use risunest_ir::{json, num, Budget, Text, Value};
-use risunest_lua_engine::{js_string_bytes, Cancellation, Limits};
+use risunest_native_lua_experimental::{js_string_bytes, Cancellation, Limits};
 use risunest_records::edits::edit_messages;
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, rc::Rc, sync::{atomic::AtomicBool, Arc}, time::Duration};
-
-#[path = "lua_broken_engine_tests.rs"]
-mod broken_engine;
 
 macro_rules! oracle_set {
     ($set:literal) => {
@@ -232,13 +228,13 @@ fn conversation(store: &Rc<RefCell<PersistentStore>>) -> Json {
     store.borrow().read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value
 }
 fn host_with(capacity: usize) -> LuaHost {
-    LuaHost::new(Limits::default(), Deadlines::default(), capacity).unwrap()
+    LuaHost::new(Limits { instructions_per_slice: 100_000, ..Limits::default() }, Deadlines::default(), capacity).unwrap()
 }
 // The normal runtime profile's `scriptingEngineCacheEntries`.
 fn host() -> LuaHost { host_with(16) }
 // Both deadline classes at `deadline`.
 fn timed(deadline: Duration) -> LuaHost {
-    LuaHost::new(Limits::default(), Deadlines { listener: deadline, user_started: deadline }, 16).unwrap()
+    LuaHost::new(Limits { instructions_per_slice: 1_000, ..Limits::default() }, Deadlines { listener: deadline, user_started: deadline }, 16).unwrap()
 }
 // The store path, which reads the store through the access scope.
 fn source(access: &Rc<ScriptStoreAccess>, store: &Rc<RefCell<PersistentStore>>, budget: &Budget) -> Rc<dyn Conversation> {
@@ -623,15 +619,9 @@ fn check_native_failure_keeps_writes(ending: &str, limits: risunest_ir::Limits, 
     let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = shown.clone();
     let notice: RequestListenerNoticeSink = Arc::new(move |kind| sink.lock().unwrap().push(kind));
-    let mut host = host();
-    let (calls, asked) = std::sync::mpsc::sync_channel::<super::lua_edit::NestedCall>(4);
-    host.calls = Some(super::lua_edit::OwnerCalls { calls, interactions: true, reread: false });
-    let owner = std::thread::spawn(move || asked.into_iter().for_each(drop));
-    let reply = answer_with_notice(&mut host, request(LuaMode::Script(ScriptMode::EditOutput), Value::Text(Text::from_str("a", &budget).unwrap())),
+    let reply = answer_with_notice(&mut host(), request(LuaMode::Script(ScriptMode::EditOutput), Value::Text(Text::from_str("a", &budget).unwrap())),
         Context { owner: "char-b", triggers: &triggers, records: Records::Store { access: &access, store: &store }, cancellation: &Cancellation::default(), budget: &budget },
         Some(&notice), false).unwrap();
-    drop(host);
-    owner.join().unwrap();
     let HostReply::Lua(reply) = reply else { panic!("{reply:?}") };
     assert_eq!(text_of(&reply.value), Some("a"));
     assert_eq!(shown.lock().unwrap().as_slice(), [RequestListenerNotice::Error { message: message.into(), script: Some(triggers[0].clone()) }]);
@@ -649,51 +639,6 @@ fn check_native_failure_keeps_writes(ending: &str, limits: risunest_ir::Limits, 
 #[test]
 fn an_unserved_host_function_keeps_prior_writes() {
     check_native_failure_keeps_writes("return cbs('unsupported')", ir_limits(), "cbs is not available here");
-}
-
-#[test]
-fn a_script_that_shows_or_asks_too_much_is_told_so() {
-    check_native_failure_keeps_writes("for _ = 1, 4097 do alertNormal(id, 'x') end return value", ir_limits(), "the script shows too many notices");
-    check_native_failure_keeps_writes("for _ = 1, 65537 do getTokens(id, 'x') end return value", ir_limits(),
-        "the script starts too many calls without waiting for them");
-}
-
-// The owner answers a call only while the run that started it lasts.
-#[test]
-fn avatars_that_top_level_code_asks_for_are_there_for_the_handler() {
-    use super::lua_edit::{Call, CallStatus, HostAnswer, HostCall, OwnerCalls};
-    use risunest_ir::stage::PageCall;
-    let budget = budget();
-    let mut host = host();
-    let (calls, asked) = std::sync::mpsc::sync_channel::<super::lua_edit::NestedCall>(4);
-    host.calls = Some(OwnerCalls { calls, interactions: true, reread: false });
-    let paid = budget.clone();
-    let owner = std::thread::spawn(move || for call in asked {
-        let _ = call.answer.send(match call.call {
-            HostCall::Page(PageCall::GetMainImage { persona }) => HostAnswer::Page(HostReply::Value(Value::Text(
-                Text::from_str(if persona { "{{inlay::user}}" } else { "{{inlay::char}}" }, &paid).unwrap()))),
-            HostCall::Sleep { .. } => HostAnswer::Elapsed,
-            call => panic!("{call:?}"),
-        });
-    });
-    let source: Rc<dyn Conversation> = Rc::new(super::lua_view::Overlay::new(one_row(), &LuaView::default(), true, &budget).unwrap());
-    let code = "async(function() icon = getCharacterImage('') icon = icon .. getPersonaImage('') end)()
-        onStart = async(function(id) sleep(id, 0):await() return icon end)";
-    let outcome = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener, source: &source,
-        cancellation: &Cancellation::default(), budget: &budget }).unwrap();
-    drop(host);
-    owner.join().unwrap();
-    assert_eq!((outcome.status, text_of(&outcome.value)), (CallStatus::Returned, Some("{{inlay::char}}{{inlay::user}}")));
-}
-
-#[test]
-fn what_a_script_logs_leaves_the_values_of_the_send() {
-    let budget = Budget::new(risunest_ir::Limits { max_values: 300, ..ir_limits() }, Default::default()).unwrap();
-    let values = |count: usize| format!("[{}0]", "0,".repeat(count - 2));
-    let code = format!("function onStart(id) for _ = 1, 4 do logMain('{}') end return 'logged' end", values(200));
-    let reply = run_trigger(&mut host(), &one_row(), trigger_request(&code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget);
-    assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("logged")), "{reply:?}");
-    assert!(json::parse_json(&values(200), &budget).is_ok());
 }
 
 #[test]
@@ -1250,8 +1195,8 @@ fn a_call_without_an_owner_raises_only_with_its_key() {
     }
 }
 
-// Card code starts with every host name registered and no `hostAwait`. A function that cannot be dumped raises an ordinary
-// error: any function, or only one that is not written in Lua where scripts may be packed.
+// Card code starts with every host name registered and no `hostAwait`. Attempting to dump a function raises an ordinary
+// error.
 #[test]
 fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     let budget = budget();
@@ -1266,100 +1211,13 @@ fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     };
     let reply = call("return table.concat({ surface, tostring(pcall(collectgarbage)), tostring(pcall(collectgarbage, 'collect')) }, '|')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("|true|true|true")), "{reply:?}");
-    let dumped = if lua_engines::engine().about().isolated { "true|\u{1b}Lua" } else { "false|unab" };
-    for (function, expected) in [("onStart", dumped), ("rawequal", "false|unab")] {
-        let reply = call(&format!("local ok, message = pcall(string.dump, {function}) return tostring(ok) .. '|' .. message:sub(1, 4)"));
-        assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some(expected)), "{function}: {reply:?}");
-    }
-    let reply = call("setChatVar(id, 'before', 'kept') string.dump(rawequal) setChatVar(id, 'after', 'skipped')");
+    let reply = call("local ok, message = pcall(string.dump, onStart) return tostring(ok) .. '|' .. message");
+    assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. }))
+        if text_of(value) == Some("false|unable to dump given function")), "{reply:?}");
+    let reply = call("setChatVar(id, 'before', 'kept') string.dump(print) setChatVar(id, 'after', 'skipped')");
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value: Value::Undefined, effects, stop_sending: false }))
         if matches!(effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept")))),
         "{reply:?}");
-}
-
-/// What the start handler of `code` returned as a text.
-fn started(host: &mut LuaHost, code: &str) -> String {
-    let budget = budget();
-    let reply = run_trigger(host, &one_row(), trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget);
-    match &reply { Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value).is_some() => text_of(value).unwrap().to_owned(), _ => panic!("{reply:?}") }
-}
-
-// A packed script goes wherever a value of the script goes. A chat variable is a text of JavaScript, which ends at the first
-// zero byte of the package, so a card stores it in letters.
-#[test]
-fn a_packed_script_runs_in_a_later_call_unless_the_engine_shares_the_memory_of_the_app() {
-    let mut host = host();
-    if !lua_engines::engine().about().isolated {
-        let code = "function onStart(id) local ok, message = load('\\27LuaT') return tostring(ok) .. '|' .. message end";
-        assert_eq!(started(&mut host, code), "nil|attempt to load a binary chunk (mode is 't')");
-        return;
-    }
-    let code = "calls = 0
-        local function hex(text) return (text:gsub('.', function(byte) return string.format('%02x', byte:byte()) end)) end
-        local function bytes(text) return (text:gsub('%x%x', function(pair) return string.char(tonumber(pair, 16)) end)) end
-        function onStart(id)
-            calls = calls + 1
-            if calls == 1 then
-                packed = string.dump(function(a) return a * 2 end)
-                setChatVar(id, 'packed', packed) setChatVar(id, 'letters', hex(packed))
-                return 'packed'
-            end
-            local whole, cut = getChatVar(id, 'letters'), getChatVar(id, 'packed')
-            local chunk, refused = load(cut)
-            local text, mode = load(packed, 'package', 't')
-            return table.concat({ calls, load(packed)(21), load(bytes(whole), 'package', 'b')(4), hex(cut), tostring(chunk), refused, tostring(text), mode }, '|')
-        end";
-    let budget = budget();
-    let run = |host: &mut LuaHost, view: LuaView| match run_trigger(host, &one_row(),
-        trigger_request(code, "start", false, LuaDeadline::Listener, view, &budget), &budget) {
-        Ok(HostReply::Lua(reply)) => reply,
-        reply => panic!("{reply:?}"),
-    };
-    let first = run(&mut host, LuaView::default());
-    assert_eq!((text_of(&first.value), first.effects.len()), (Some("packed"), 2));
-    let second = run(&mut host, LuaView { effects: first.effects, locals: vec![] });
-    assert_eq!(text_of(&second.value), Some("2|42|8|1b4c756154|nil|binary string: bad binary format (truncated chunk)|nil|attempt to load a binary chunk (mode is 't')"));
-    let listener = "listenEdit('editOutput', load(string.dump(function(id, value) return value .. 'packed' end)))";
-    let request = trigger_request(listener, "editOutput", false, LuaDeadline::Listener, LuaView::default(), &budget);
-    let reply = run_trigger(&mut host, &one_row(), request, &budget);
-    assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value, .. })) if text_of(value) == Some("packed")), "{reply:?}");
-}
-
-// Lua runs a damaged package as it is. What becomes of it is the matter of this script alone.
-#[test]
-fn a_damaged_package_ends_its_script_alone_and_the_next_call_gets_a_new_engine() {
-    if !lua_engines::engine().about().isolated { return; }
-    let another = "calls = 0 function onStart(id) calls = calls + 1 return tostring(calls) end";
-    let code = |damage: &str| format!("calls = 0
-        function onStart(id)
-            calls = calls + 1
-            if calls > 1 then return tostring(calls) end
-            setChatVar(id, 'before', 'kept')
-            local packed = string.dump(function(a) local sum = {{}} for i = 1, a do sum[i] = tostring(i) end return table.concat(sum) end)
-            assert(load(packed)(3) == '123')
-            {damage}
-        end");
-    let mut host = timed(Duration::from_millis(500));
-    assert_eq!(started(&mut host, &code("local _, message = load(packed:sub(1, -9), 'package') return message")), "package: bad binary format (truncated chunk)");
-    let (mut whole, mut broken) = (0, 0);
-    for place in 1.. {
-        let budget = budget();
-        let code = code(&format!("if {place} > #packed then return 'over' end
-            return tostring(load(packed:sub(1, {place} - 1) .. string.char(packed:byte({place}) ~ 255) .. packed:sub({place} + 1))(3))"));
-        let mut run = || match run_trigger(&mut host, &one_row(), trigger_request(&code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget), &budget) {
-            Ok(HostReply::Lua(reply)) => reply,
-            reply => panic!("byte {place}: {reply:?}"),
-        };
-        let first = run();
-        assert!(matches!(first.effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept"))), "byte {place}: {first:?}");
-        if text_of(&first.value) == Some("over") { break; }
-        // An engine that broke is gone, and with it what the script had counted.
-        let second = run();
-        if second.effects.is_empty() { assert_eq!(text_of(&second.value), Some("2"), "byte {place}"); whole += 1; }
-        else { assert!(matches!(first.value, Value::Undefined), "byte {place}: {first:?}"); broken += 1; }
-        assert_eq!(started(&mut host, another), place.to_string());
-    }
-    assert!(whole > 0 && broken > 0, "{whole} whole, {broken} broken");
 }
 
 // A panic in host code fails the request whether card code catches it or not, and the next request gets a new engine.
@@ -1509,15 +1367,15 @@ fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_rel
     let data = "한\"\\\n🙂".repeat(120);
     let records = snapshot(&json!([{"role":"user","data":data,"chatId":"m"}]),&json!({}));
     let source:Rc<dyn Conversation> = Rc::new(Overlay::new(records,&LuaView::default(),true,&budget).unwrap());
-    let binding = Rc::new(RefCell::new(Some(Binding {source:source.clone(),key:Some("key".into()),permissions:Permissions::Safe,budget:budget.clone()})));
+    let binding = Rc::new(RefCell::new(Some(Binding {source:source.clone(),key:"key".into(),permissions:Permissions::Safe,budget:budget.clone()})));
     for (name,field,expected) in [("getChatData","data",data),("getChatRole","role","user".into())] {
         let before = budget.owned_bytes();
         let value = source.message_value(0.0,field,&budget).unwrap().unwrap();
         let ir_bytes = budget.owned_bytes()-before;
         drop(value);
-        let output = scalar_host(&binding,name,vec![risunest_lua_engine::Scalar::String("key".into()),
-            risunest_lua_engine::Scalar::Number(0.0)],1<<20,true).unwrap();
-        assert_eq!(output.value,risunest_lua_engine::ScalarReturn::One(risunest_lua_engine::Scalar::String(expected.clone())));
+        let output = scalar_host(&binding,name,vec![risunest_native_lua_experimental::Scalar::String("key".into()),
+            risunest_native_lua_experimental::Scalar::Number(0.0)],1<<20,true).unwrap();
+        assert_eq!(output.as_ref(),&risunest_native_lua_experimental::ScalarReturn::One(risunest_native_lua_experimental::Scalar::String(expected.clone())));
         assert!(budget.owned_bytes()>=before+ir_bytes+expected.len());
         drop(output);
         assert_eq!(budget.owned_bytes(),before);
@@ -2363,7 +2221,7 @@ fn retained_prototype_graphs_share_the_request_budget_and_preserve_the_exact_pre
     for(index,entry)in acknowledged.as_array().unwrap().iter().enumerate(){
         assert_eq!(entry,&json!([format!("p{}",index+1),["object",[]]]));
     }
-    assert_eq!(source.variable(&format!("p{}",count+1)).unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
+    assert_eq!(source.variable(&format!("p{}",count+1)).unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
     assert_eq!(effects.len(),count);
     for(index,effect)in effects.iter().enumerate(){
@@ -2399,9 +2257,9 @@ fn acyclic_alias_expansion_cannot_publish_an_unrecordable_variable() {
     assert_eq!(outcome.status,CallStatus::Stopped("lua-host-limit".into()));
     let observed=super::lua_edit_tests::budget();
     assert_eq!(acknowledged_variables(&outcome.saved,&observed),json!([["before",["string","kept"]]]));
-    assert_eq!(source.variable("before").unwrap(),Some(risunest_lua_engine::Scalar::String("kept".into())));
-    assert_eq!(source.variable("dag").unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
-    assert_eq!(source.variable("after").unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
+    assert_eq!(source.variable("before").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("kept".into())));
+    assert_eq!(source.variable("dag").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
+    assert_eq!(source.variable("after").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
     assert_eq!(effects.len(),1);
     assert_eq!(variable(&effects[0]).map(|(key,value)|(key,text_of(value))),Some(("before",Some("kept"))));
@@ -2421,7 +2279,7 @@ fn output_scratch_failure_keeps_writes_and_the_next_job_has_a_fresh_quota() {
     use super::lua_view::Overlay;
     let budget=budget();
     let source:Rc<dyn Conversation>=Rc::new(Overlay::new(one_row(),&LuaView::default(),true,&budget).unwrap());
-    let code=format!("function onStart(id) setChatVar(id,'before','kept');setChatVar(id,'object',{{__proto__={{payload=string.rep('x',200000)}}}});{TEST_BUDGET_REMAINING}(5000);return getChatVar(id,'object').payload end");
+    let code=format!("function onStart(id) setChatVar(id,'before','kept');setChatVar(id,'object',{{__proto__={{payload=string.rep('x',512)}}}});{TEST_BUDGET_REMAINING}(5000);return getChatVar(id,'object').payload end");
     let mut host=host();
     let outcome=host.call(Call {owner:"char-b",code:&code,entry:"start",low_level:false,deadline:LuaDeadline::Listener,source:&source,
         cancellation:&Cancellation::default(),budget:&budget}).unwrap();
@@ -2465,7 +2323,7 @@ fn initialization_conversion_uses_the_request_quota_before_an_invalid_key_is_den
     let source:Rc<dyn Conversation>=Rc::new(Overlay::new(one_row(),&LuaView::default(),true,&budget).unwrap());
     let mut host=host();
     let outcome=host.call(Call {owner:"char-b",entry:"start",low_level:false,deadline:LuaDeadline::Listener,source:&source,
-        code:"setChatVar('wrong','ignored',{payload=string.rep('x',200000)}) function onStart(id)return true end",
+        code:"setChatVar('wrong','ignored',{payload=string.rep('x',2048)}) function onStart(id)return true end",
         cancellation:&Cancellation::default(),budget:&budget}).unwrap();
     assert_eq!(outcome.status,CallStatus::InitFailed("a value of the script is too large".into()));
     assert!(outcome.saved.effects.is_empty());
@@ -2542,7 +2400,7 @@ fn a_huge_generic_join_key_hits_the_work_bound_before_publication() {
     assert_eq!(outcome.status,CallStatus::Stopped("lua-host-limit".into()));
     let observed=super::lua_edit_tests::budget();
     assert_eq!(acknowledged_variables(&outcome.saved,&observed),json!([["before",["string","kept"]]]));
-    assert_eq!(source.variable("after").unwrap(),Some(risunest_lua_engine::Scalar::String("null".into())));
+    assert_eq!(source.variable("after").unwrap(),Some(risunest_native_lua_experimental::Scalar::String("null".into())));
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
     assert_eq!(effects.len(),1);
     assert_eq!(variable(&effects[0]).map(|(key,value)|(key,text_of(value))),Some(("before",Some("kept"))));
@@ -2638,7 +2496,7 @@ fn history_output_and_sort_quota_failures_keep_prefix_and_allow_a_fresh_job() {
             source:&source, cancellation:&Cancellation::default(), budget:&budget }).unwrap();
         assert_eq!(outcome.status, CallStatus::Stopped("lua-host-limit".into()));
         assert_eq!(acknowledged_variables(&outcome.saved,&super::lua_edit_tests::budget()),json!([["before",["string","kept"]]]));
-        assert_eq!(source.variable("before").unwrap(), Some(risunest_lua_engine::Scalar::String("kept".into())));
+        assert_eq!(source.variable("before").unwrap(), Some(risunest_native_lua_experimental::Scalar::String("kept".into())));
         drop(outcome);
         drop(source);
         assert_eq!(budget.owned_bytes(), Budget::context_bytes());

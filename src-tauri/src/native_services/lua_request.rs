@@ -2,7 +2,7 @@
 use super::{lock, off_runtime, NativeHttp, Policy, Stop};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::{json, Budget, Limits, OwnedVec, Text, Utf8Decoder, Value};
-use risunest_lua_engine::ValueLimits;
+use risunest_native_lua_experimental::ValueLimits;
 use risunest_services::exchange::{HttpNeed, ReadBody, Reply, Transport, FETCH_NATIVE_IDLE_TIMEOUT_MS};
 use std::future::Future;
 use std::sync::Mutex;

@@ -1,7 +1,24 @@
-use super::{Budget, Conversion};
+use super::{Budget, Conversion, ValueLimits};
 use mlua::{Lua, Value};
-use risunest_lua_engine::{Scalar, ValueLimits};
 use std::{cell::{Cell, RefCell}, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scalar {
+    Nil,
+    Boolean(bool),
+    Number(f64),
+    String(String),
+    /// An argument that is no scalar: a table, a function, a promise or a coroutine.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScalarReturn {
+    NoValues,
+    One(Scalar),
+    /// Declines the invocation with this label; the VM retires as `Terminal::Cancelled`.
+    Unsupported(String),
+}
 
 // Wasmoon passes integral JS numbers as BigInt to a Wasm i64 parameter.
 // Extract the integer's low 64 bits without a saturating float-to-int cast.
@@ -32,19 +49,19 @@ impl<'a> ScalarConversion<'a> {
     pub fn check(&self) -> mlua::Result<()> { self.control.check() }
 
     fn node(&self) -> mlua::Result<()> {
-        self.control.step(0)?;
+        self.check()?;
         self.nodes.set(self.nodes.get().checked_add(1).filter(|count| *count <= self.limits.nodes)
             .ok_or_else(|| mlua::Error::runtime("scalar value limit exceeded"))?);
         Ok(())
     }
 
     fn text(&self, bytes: &[u8]) -> mlua::Result<()> {
-        self.control.step(bytes.len())?;
+        self.check()?;
         self.bytes.set(self.bytes.get().checked_add(bytes.len()).filter(|count| *count <= self.limits.utf8_bytes)
             .ok_or_else(|| mlua::Error::runtime("scalar UTF-8 byte limit exceeded"))?);
         if bytes.contains(&0) { return Err(mlua::Error::runtime("scalar strings cannot contain NUL")); }
         std::str::from_utf8(bytes).map_err(|_| mlua::Error::runtime("scalar string is not UTF-8"))?;
-        self.control.step(0)
+        self.check()
     }
 
     pub fn rejection(&self, text: &str) -> mlua::Result<()> {
@@ -65,7 +82,7 @@ impl<'a> ScalarConversion<'a> {
             }
             _ => return Err(mlua::Error::runtime("unsupported scalar value")),
         };
-        self.control.step(0)?;
+        self.check()?;
         Ok(value)
     }
 
@@ -84,7 +101,7 @@ impl<'a> ScalarConversion<'a> {
             }
             Scalar::Other => return Err(mlua::Error::runtime("unsupported scalar value")),
         };
-        self.control.step(0)?;
+        self.check()?;
         Ok(value)
     }
 }

@@ -5,7 +5,7 @@
 -- made when it entered JS, and any other Lua value stays as it was until it reaches Lua again, where `into_lua` converts
 -- it as Wasmoon's pushValue would. A Lua function JS calls runs in a Lua thread of its own and may wait there.
 local make_metatable, new_userdata, new_array, js_text, decline, is_entry, host_error, loaders, wait_until,
-    engine_ms, read_date, elapsed, traceback, used_memory, packed = ...
+    engine_ms, read_date, elapsed, traceback, used_memory = ...
 local type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable =
     type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable
 local math_type, tointeger, floor, fmod, huge = math.type, math.tointeger, math.floor, math.fmod, math.huge
@@ -669,7 +669,7 @@ debug = {
     end,
 }
 -- Text-only chunks: raise Lua's error for a function it cannot dump.
-if not packed then string.dump = function() error('unable to dump given function', 0) end end
+string.dump = function() error('unable to dump given function', 0) end
 
 -- The memory limit needs the collector, so only its reports follow the other options.
 local collect = collectgarbage
@@ -757,15 +757,6 @@ local function from_host(value)
     for _, item in next, value do from_host(item) end
 end
 
-local function answer(id, value, rejected)
-    local record = interactions[id]
-    if not record then decline('lua-host-reply') end
-    interactions[id] = nil
-    if rejected == 'error' then value = make_error(value) end
-    from_host(value)
-    settle(record, rejected and 'rejected' or 'fulfilled', value)
-end
-
 -- Wait for a reply or the earliest timer, equal timers in start order.
 local function run_pending()
     local earliest
@@ -779,7 +770,12 @@ local function run_pending()
     local id, value, rejected
     if pending or not entry.yielded then id, value, rejected = wait_until(entry and entry.due, pending) end
     if id then
-        answer(id, value, rejected)
+        local record = interactions[id]
+        if not record then decline('lua-host-reply') end
+        interactions[id] = nil
+        if rejected == 'error' then value = make_error(value) end
+        from_host(value)
+        settle(record, rejected and 'rejected' or 'fulfilled', value)
     else
         timers[earliest] = nil
         settle(entry.record, 'fulfilled', true)
@@ -799,25 +795,9 @@ function run_next()
     if head <= tail then run_job() end
 end
 
-local function run_jobs()
-    while head <= tail do run_job() end
-end
-
--- Jobs that the loaded source left run before the first handler. A call that an earlier run left open gets no answer any more.
+-- Jobs that the loaded source left run before the first handler.
 local function run_loaded()
-    interactions = {}
-    run_jobs()
-end
-
--- The owner answers a call only while the run that started it lasts, so a source ends with the answers to the calls it left
--- open and to those that start behind them. The count ends a source that starts one behind every answer.
-local function end_source()
-    for _ = 1, 256 do
-        if next(interactions) == nil then return end
-        run_jobs()
-        answer(wait_until(nil, true))
-        run_jobs()
-    end
+    while head <= tail do run_job() end
 end
 
 -- TS `await` of what `call_from_js` returned. The invocation ends once that is settled, and what still waits is lost.
@@ -868,4 +848,4 @@ local function handle(name, ...)
     return nil
 end
 
-return listen, handle, end_source, host_promise, timer, interaction
+return listen, handle, host_promise, timer, interaction

@@ -1,9 +1,8 @@
 //! A streamed reply is stored whole, however many reads it takes, and its scripts can read a long chat.
 use super::{output_harness, output_host, phase, Phase};
-use crate::native_generation::{cbs::PluginCapture, ollama_transport_tests::generation::loopback::{respond, serve, End}, inputs::SendMode, live_output::LiveOutput, owner::{self, OwnerExecution, OwnerLimits}};
+use crate::native_generation::{cbs::PluginCapture, ollama_transport_tests::generation::loopback::{respond, serve, End}, inputs::SendMode, owner::{self, OwnerExecution, OwnerLimits}};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::Notify;
 
 /// A provider family: its preset, and one event with a text or with a thought.
 struct Route { name: &'static str, format: Option<u32>, event: fn(&str, bool) -> Value }
@@ -71,21 +70,10 @@ fn edited_harness(route: &Route, origin: &str, work: &str, continued: bool) -> s
     harness
 }
 
-/// Has the handler start on the first part of a reply. A part that comes before a page waits for it is only kept.
-async fn start_handler(live: &LiveOutput, first: &Notify) {
-    live.wait_for_reader(1).await;
-    first.notify_one();
-    // A busy machine can see the handler only after it has answered.
-    tokio::select! { () = live.wait_for_kept() => {} _ = live.wait_for_publication(0) => {} }
-}
-
-/// Sends once and answers with `parts`. Returns the execution and the stored reply. With a handler, a page reads the reply,
-/// and the other parts come while the handler works on the first.
+/// Sends once and answers with `parts`. Returns the execution and the stored reply.
 async fn send_parts(route: &Route, parts: Vec<Vec<u8>>, handler: Option<&str>, limits: OwnerLimits) -> (OwnerExecution, String) {
-    let [first, rest] = [(); 2].map(|()| Arc::new(Notify::new()));
-    let mut steps: Vec<_> = parts.into_iter().map(|part| (part, None)).collect();
-    if handler.is_some() { (steps[0].1, steps[1].1) = (Some(first.clone()), Some(rest.clone())); }
-    let server = super::loopback::serve(vec![super::Reply::EventStream { content_type: Some(route.kind()), steps, interrupted: false }]).await;
+    let kind = route.kind();
+    let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", kind)], parts, End::Finish)]).await;
     let mut harness = match handler {
         Some(work) => edited_harness(route, &server.origin, work, false),
         None => output_harness(&server.origin, &json!({"root":{"useStreaming":true},"preset":route.preset(&server.origin)})),
@@ -94,20 +82,20 @@ async fn send_parts(route: &Route, parts: Vec<Vec<u8>>, handler: Option<&str>, l
     let ticket = ready.ticket().clone();
     let task = harness.execute_with(ready, limits);
     server.seen().await;
-    if handler.is_some() {
+    // The handler works only on text that a page reads.
+    let page = handler.map(|_| {
         let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-        tokio::spawn({ let live = live.clone(); async move {
+        tokio::spawn(async move {
             let mut have = 0;
             loop {
                 let read = serde_json::to_value(live.read(Some(have), Duration::from_secs(20), None).await).unwrap();
-                if read["closed"] == true { return; }
+                if read["closed"] == true { return have; }
                 have = read["sequence"].as_str().unwrap().parse().unwrap();
             }
-        } });
-        start_handler(&live, &first).await;
-        rest.notify_one();
-    }
+        })
+    });
     let execution = tokio::time::timeout(Duration::from_secs(600), task).await.expect("the send did not end").unwrap();
+    if let Some(page) = page { assert_ne!(page.await.unwrap(), 0, "{}: the handler had no text of the stream", route.name); }
     assert_eq!(server.requests().len(), 1, "{}", route.name);
     let stored = harness.messages().last().unwrap()["data"].as_str().unwrap().to_owned();
     (execution, stored)
@@ -153,8 +141,8 @@ async fn a_limit_reached_by_a_reply_keeps_what_came_and_names_the_reply() {
 /// `stop` leaves the chat and stops. `continued` has the reply go on with a message.
 async fn send_past_a_handler(route: &Route, wait: u32, stop: bool, continued: bool) -> (Phase, String) {
     let case = format!("{}, {wait} ms, stop={stop}, continued={continued}", route.name);
-    let [first, second, third] = [(); 3].map(|()| Arc::new(Notify::new()));
-    let mut steps = vec![(route.part("One,", false), Some(first.clone())), (route.part(" two.", false), Some(second.clone())),
+    let [second, third] = [(); 2].map(|()| Arc::new(tokio::sync::Notify::new()));
+    let mut steps = vec![(route.part("One,", false), None), (route.part(" two.", false), Some(second.clone())),
         (route.part(" three.", false), Some(third.clone()))];
     if stop { steps.push((Vec::new(), Some(Arc::default()))); }
     else if route.format.is_none() { steps.push((b"{\"message\":{\"content\":\"\"},\"done\":true}\n".to_vec(), None)); }
@@ -167,7 +155,7 @@ async fn send_past_a_handler(route: &Route, wait: u32, stop: bool, continued: bo
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
     // The page has the handler start, and then leaves the chat.
     let page = tokio::spawn({ let live = live.clone(); async move { live.read(Some(0), Duration::from_secs(20), None).await } });
-    start_handler(&live, &first).await;
+    live.wait_for_kept().await;
     page.abort();
     second.notify_one();
     live.wait_for_arrival().await;

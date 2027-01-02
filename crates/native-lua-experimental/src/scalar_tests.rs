@@ -5,7 +5,7 @@ fn finish(runtime: &mut Runtime) -> Step {
         let step = runtime.step();
         if step != Step::Suspended { return step; }
     }
-    panic!("scalar test did not finish within its bound of yields");
+    panic!("scalar test did not finish within scheduler bound");
 }
 
 fn source(runtime: &mut Runtime, source: &str) {
@@ -20,7 +20,7 @@ fn invoke(runtime: &mut Runtime, name: &str) -> Step {
 
 #[test]
 fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     #[derive(Default)]
     struct Usage(AtomicUsize);
     impl MemoryBudget for Usage {
@@ -30,7 +30,7 @@ fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
 
     let usage = Arc::new(Usage::default());
     let total = || usage.0.load(Ordering::Relaxed);
-    let create = || Runtime::with_services(Limits::default(), Some(usage.clone()), Services::default()).unwrap();
+    let create = || Runtime::with_memory_budget(Limits::default(), Some(usage.clone())).unwrap();
     let (mut a, b) = (create(), create());
     assert_eq!(total(), a.used_memory() + b.used_memory());
     source(&mut a, "t = {} for i = 1,4096 do t[i] = tostring(i) end");
@@ -48,8 +48,8 @@ fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
 #[test]
 fn host_return_arity_is_distinct_from_first_only_handler_completion() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
-    runtime.register_scalar("nothing", |_| Ok(ScalarReturn::NoValues.into())).unwrap();
-    runtime.register_scalar("nilvalue", |_| Ok(ScalarReturn::One(Scalar::Nil).into())).unwrap();
+    runtime.register_scalar("nothing", |_, _| Ok(ScalarReturn::NoValues)).unwrap();
+    runtime.register_scalar("nilvalue", |_, _| Ok(ScalarReturn::One(Scalar::Nil))).unwrap();
     source(&mut runtime, "function run() assert(select('#',nothing())==0); assert(select('#',nilvalue())==1); return false,nil,99 end; function empty() end; function explicit() return nil end");
     assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::Boolean(false)));
     assert_eq!(invoke(&mut runtime, "empty"), Step::ScalarComplete(Scalar::Nil));
@@ -57,34 +57,38 @@ fn host_return_arity_is_distinct_from_first_only_handler_completion() {
 }
 
 #[test]
-fn a_held_result_lives_through_lua_encoding_on_both_profiles() {
-    struct Watch { lua: Lua, before: usize, restart_gc: bool, growth: Rc<Cell<usize>> }
-    impl Drop for Watch {
+fn owned_scalar_results_live_through_lua_encoding_on_both_profiles() {
+    struct Held {
+        value: ScalarReturn,
+        lua: Lua,
+        before: usize,
+        restart_gc: bool,
+        growth: Rc<Cell<usize>>,
+    }
+    impl AsRef<ScalarReturn> for Held { fn as_ref(&self) -> &ScalarReturn { &self.value } }
+    impl Drop for Held {
         fn drop(&mut self) {
             self.growth.set(self.lua.used_memory().saturating_sub(self.before));
             if self.restart_gc { self.lua.gc_restart(); }
         }
     }
-    let retained = || Scalar::String("retained output".repeat(1024));
-    for wasmoon in [false, true] {
-        let mut runtime = Runtime::with_services(Limits::default(), None, Services::default()).unwrap();
-        if wasmoon { runtime.install_wasmoon_profile(&[]).unwrap(); }
+    for values in [false, true] {
+        let mut runtime = Runtime::new(Limits::default()).unwrap();
         let lua = runtime.lua.weak();
         let growth = Rc::new(Cell::new(0));
         let observed = growth.clone();
-        let callback = move |_: Vec<Scalar>| {
+        let callback = move |_: &str, _: Vec<Scalar>| -> Result<Held, String> {
             let lua = lua.upgrade();
-            let value = ScalarReturn::One(retained());
+            let value = ScalarReturn::One(Scalar::String("retained output".repeat(1024)));
             let restart_gc = lua.gc_is_running();
             lua.gc_stop();
-            let watch = Watch { before: lua.used_memory(), lua: lua.clone(), restart_gc, growth: observed.clone() };
-            Ok(Held { value, lease: Some(Box::new(watch)) })
+            Ok(Held { value, before:lua.used_memory(), lua:lua.clone(), restart_gc, growth:observed.clone() })
         };
-        if wasmoon { runtime.register("owned", risunest_lua_engine::Function::scalars(callback)).unwrap(); }
-        else { runtime.register_scalar("owned", callback).unwrap(); }
+        if values { runtime.register_values_scalar_owned("owned", callback).unwrap(); }
+        else { runtime.register_scalar_owned("owned", callback).unwrap(); }
         source(&mut runtime, "function run() return owned() end");
-        assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(retained()));
-        assert!(growth.get() >= "retained output".len() * 1024, "what a result holds must live through Lua's string allocation");
+        assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::String("retained output".repeat(1024))));
+        assert!(growth.get() >= "retained output".len() * 1024, "the result owner must live through Lua's string allocation");
     }
 }
 
@@ -98,13 +102,13 @@ fn extra_handler_results_do_not_enter_scalar_conversion() {
 #[test]
 fn number_bridge_rounds_lua_integers_to_js_and_wraps_outbound_wasm_i64() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
-    runtime.register_scalar("echo", |args| Ok(ScalarReturn::One(args[0].clone()).into())).unwrap();
-    runtime.register_scalar("wide", |args| Ok(ScalarReturn::One(Scalar::Number(match &args[0] {
+    runtime.register_scalar("echo", |_, args| Ok(ScalarReturn::One(args[0].clone()))).unwrap();
+    runtime.register_scalar("wide", |_, args| Ok(ScalarReturn::One(Scalar::Number(match &args[0] {
         Scalar::String(key) if key == "edge" => 9_223_372_036_854_775_808.0,
         Scalar::String(key) if key == "mod" => 18_446_744_073_709_551_616.0,
         Scalar::String(key) if key == "tail" => 18_446_744_073_709_555_712.0,
         _ => -18_446_744_073_709_555_712.0,
-    })).into())).unwrap();
+    })))).unwrap();
     source(&mut runtime, r#"function run()
         assert(echo(9007199254740993)==9007199254740992)
         assert(math.type(echo(3))=='integer' and math.type(echo(1.5))=='float')
@@ -120,7 +124,7 @@ fn number_bridge_rounds_lua_integers_to_js_and_wraps_outbound_wasm_i64() {
 #[test]
 fn scalar_strings_reject_binary_and_nul_without_lossy_conversion() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
-    runtime.register_scalar("echo", |args| Ok(ScalarReturn::One(args[0].clone()).into())).unwrap();
+    runtime.register_scalar("echo", |_, args| Ok(ScalarReturn::One(args[0].clone()))).unwrap();
     source(&mut runtime, r#"function run()
         assert(echo('한글 🦊')=='한글 🦊')
         assert(not pcall(echo,string.char(255)))
@@ -136,8 +140,8 @@ fn argument_and_result_limits_guard_actual_callback_effects() {
     let state = Rc::new(RefCell::new(String::new()));
     let mut runtime = Runtime::new(Limits { values: ValueLimits { nodes: 2, utf8_bytes: 24, ..ValueLimits::default() }, ..Limits::default() }).unwrap();
     let target = state.clone();
-    runtime.register_scalar("put", move |args| { *target.borrow_mut() = format!("{:?}", args[0]); Ok(ScalarReturn::NoValues.into()) }).unwrap();
-    runtime.register_scalar("large", |_| Ok(ScalarReturn::One(Scalar::String("x".repeat(25))).into())).unwrap();
+    runtime.register_scalar("put", move |_, args| { *target.borrow_mut() = format!("{:?}", args[0]); Ok(ScalarReturn::NoValues) }).unwrap();
+    runtime.register_scalar("large", |_, _| Ok(ScalarReturn::One(Scalar::String("x".repeat(25))))).unwrap();
     source(&mut runtime, "function run() put('kept'); assert(not pcall(put,string.rep('x',25))); assert(not pcall(put,1,2,3)); assert(not pcall(large)); return true end");
     assert_eq!(invoke(&mut runtime, "run"), Step::ScalarComplete(Scalar::Boolean(true)));
     assert_eq!(&*state.borrow(), "String(\"kept\")");
@@ -156,7 +160,7 @@ fn named_lookup_missing_errors_and_globals_are_retained() {
 }
 
 #[test]
-fn disabled_intrinsic_and_plain_yield_do_not_create_a_host_request() {
+fn disabled_intrinsic_and_scheduler_yield_do_not_create_a_host_request() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
     runtime.disable_host_await().unwrap();
     source(&mut runtime, "function forbidden() hostAwait('sleep',1) end; function run() coroutine.yield(); return true end");

@@ -300,7 +300,7 @@ fn probe(name: &str) {
             runtime.dispose();
         }
         "cancel-loop" => {
-            let token = start(&mut runtime, "coroutine.yield(); while true do end", Duration::from_secs(1));
+            let token = start(&mut runtime, "while true do end", Duration::from_secs(1));
             assert_eq!(runtime.step(), Step::Suspended);
             token.cancel();
             assert_eq!(runtime.step(), Step::Terminal(Terminal::Cancelled));
@@ -342,23 +342,6 @@ fn probe(name: &str) {
             complete(&mut runtime, "return 42", json!(42));
             runtime.dispose();
         }
-        "integer-text" => {
-            // `string.format` goes through the C library.
-            complete(&mut runtime, r#"
-                local function check(n)
-                    local text = string.format('%d', n)
-                    if tostring(n) ~= text or n .. '' ~= text or table.concat({n}) ~= text or math.tointeger(text) ~= n then error(text) end
-                end
-                local power = 1
-                for digits = 1, 19 do
-                    for near = -1, 1 do check(power + near); check(-power + near) end
-                    if digits < 19 then power = power * 10 end
-                end
-                for shift = 0, 63 do check(1 << shift); check(-(1 << shift)); check((1 << shift) - 1) end
-                return {tostring(math.mininteger), tostring(math.maxinteger), tostring(0), tostring(-7)}
-            "#, json!(["-9223372036854775808", "9223372036854775807", "0", "-7"]));
-            runtime.dispose();
-        }
         "finite-finalizer" => {
             complete(&mut runtime, r#"
                 local object=setmetatable({}, {__gc=function() collected=true end})
@@ -390,7 +373,6 @@ fn probe(name: &str) {
         _ => {
             let source = match name {
                 "loop" => "while true do end",
-                "yield-loop" => "while true do coroutine.yield() end",
                 "coroutine" => "local c=coroutine.create(function() while true do end end); while true do coroutine.resume(c) end",
                 "nested-coroutine" => r#"
                     local outer=coroutine.create(function()
@@ -421,13 +403,6 @@ fn probe(name: &str) {
             let result = finish(&mut runtime);
             assert_eq!(result, Step::Terminal(Terminal::Deadline));
             assert!(runtime.start("return 1", duration, Cancellation::default()).is_err());
-            // The same script again, cancelled by another thread while it runs.
-            let mut cancelled = Runtime::new(Limits::default()).unwrap();
-            let token = start(&mut cancelled, source, Duration::from_secs(60));
-            let canceller = std::thread::spawn(move || { std::thread::sleep(duration); token.cancel(); });
-            assert_eq!(finish(&mut cancelled), Step::Terminal(Terminal::Cancelled));
-            canceller.join().unwrap();
-            cancelled.dispose();
             emit(json!({"phase":"dispose","case":name}));
             runtime.dispose();
         }
