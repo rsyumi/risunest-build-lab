@@ -1440,18 +1440,15 @@ impl PersistentStore {
         let reserved: bool = device.query_row(
             "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [request_id], |row| row.get(0),
         )?;
-        Ok(!reserved && !self.lww_request_recorded(request_id)? && !self.lww_request_written(request_id)?)
-    }
-    /// Whether a unit of either store still has the version that `request_id` wrote.
-    pub(super) fn lww_request_written(&self, request_id: &str) -> StoreResult<bool> {
-        for db in [&self.connection, self.device_store()?.connection()] {
+        if reserved || self.lww_request_recorded(request_id)? { return Ok(false); }
+        for db in [&self.connection, device] {
             let written: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM lww_units WHERE version=?1) OR EXISTS(SELECT 1 FROM lww_outbox WHERE version=?1)",
                 [request_id], |row| row.get(0),
             )?;
-            if written { return Ok(true); }
+            if written { return Ok(false); }
         }
-        Ok(false)
+        Ok(true)
     }
     pub(crate) fn lww_acquire_backup_capture(
         &mut self,

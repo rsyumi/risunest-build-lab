@@ -12,6 +12,7 @@
     import { DBState } from 'src/ts/stores.svelte'
     import RisuNestSettingRows from '../RisuNest/RisuNestSettingRows.svelte'
     import RisuNestPerformanceSettings from './RisuNestPerformanceSettings.svelte'
+    import RisuNestLuaSettings from './RisuNestLuaSettings.svelte'
     import RisuNestAttachmentGallery from './RisuNestAttachmentGallery.svelte'
     import { galleryText } from 'src/ts/gallery/strings'
     import RisuNestInlayInventory from './RisuNestInlayInventory.svelte'
@@ -107,6 +108,9 @@
         {#if activeTab === 'settings'}
             <RisuNestStartupExclusions />
             <RisuNestPerformanceSettings />
+            {#if isTauri}
+                <RisuNestLuaSettings />
+            {/if}
             <RisuNestSettingRows items={risuNestUiSettingsItems} />
             <RisuNestSettingRows items={risuNestStreamingSettingsItems} />
             {#if isTauri}
