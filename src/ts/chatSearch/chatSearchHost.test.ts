@@ -3,7 +3,6 @@ import { writable } from 'svelte/store'
 import type { Chat, Message } from '../storage/database.svelte'
 import { PersistentConversationViewportSource, type ConversationViewportSource } from '../conversationViewportSource'
 import { chatOf, message } from './chatSearchHost.testSupport'
-import { noteNativeSend, reserveGeneration } from '../process/generationState'
 import { chatSearchHost } from './chatSearchHost'
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +22,6 @@ function use(chat: Chat, source: ConversationViewportSource | null = null) {
         getActiveConversationViewportSource: () => source,
         getActiveConversationSession: () => null,
         captureSelectedConversationTarget: () => null,
-        captureSelectedConversationAuthority: () => null,
         subscribeActiveConversationViewportSource: () => () => {},
     }
 }
@@ -70,19 +68,6 @@ describe('the open chat as the search reads it', () => {
             return chatSearchHost.openReader()!.firstMessage
         }
         expect([greeting(), greeting(-1), greeting(1), greeting(7)]).toEqual(['hello', 'hello', 'hey', 'hello'])
-    })
-
-    it('waits for a reply of this chat only', async () => {
-        const reservation = reserveGeneration()!
-        const edits = [{ index: 0, chatId: 'chat-0', before: 'a', after: 'A' }]
-        expect(chatSearchHost.isGenerating()).toBe(true)
-        noteNativeSend({ characterId: 'char', conversationId: 'chat' })
-        expect(chatSearchHost.isGenerating()).toBe(true)
-        await expect(chatSearchHost.write(edits)).resolves.toEqual([])
-        noteNativeSend({ characterId: 'char', conversationId: 'other' })
-        expect(chatSearchHost.isGenerating()).toBe(false)
-        await expect(chatSearchHost.write(edits)).resolves.toEqual([0])
-        reservation.release()
     })
 
     it('writes to a chat that is wholly in memory', async () => {

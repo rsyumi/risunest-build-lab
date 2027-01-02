@@ -951,35 +951,6 @@ describe('PersistentConversationViewportSource', () => {
         expect(() => source.advanceUnchangedRevision(9)).toThrow()
     })
 
-    it('reads on through commits that leave the conversation alone and stops when a message changes', async () => {
-        let revision = 7
-        const original = ['a', 'b'].map(data => message(data, data))
-        const reader = { readConversationWindow: vi.fn(async () => ({ revision, value: persistentWindow(0, original, 2) })) }
-        const source = new EditableViewportFixture({ reader, characterId: 'character-a', conversationId: 'conversation-a', revision, totalMessages: 2, rowBudget: 1 })
-        const read = async () => {
-            const reading = source.readProjectedRange(0, 2).then(rows => rows.map(({ data }) => data), (error: Error) => error.name)
-            await vi.waitFor(() => expect(reader.readConversationWindow).toHaveBeenCalled())
-            reader.readConversationWindow.mockClear()
-            return { reading }
-        }
-        // The store is ahead of the page until it adopts the commit.
-        revision = 8
-        const ahead = await read()
-        source.advanceUnchangedRevision(8)
-        await expect(ahead.reading).resolves.toEqual(['a', 'b'])
-
-        revision = 9
-        const edited = await read()
-        source.applyOptimisticRange(1, 1, [message('b', 'edited')])
-        source.advanceUnchangedRevision(9)
-        await expect(edited.reading).resolves.toBe('AbortError')
-
-        revision = 10
-        const left = await read()
-        source.dispose()
-        await expect(left.reading).resolves.toBe('AbortError')
-    })
-
     it('keeps an earlier legacy position proven across a tail append and its acknowledgement', async () => {
         const original = [message(undefined, 'legacy'), message('b', 'second')]
         const source = new EditableViewportFixture({

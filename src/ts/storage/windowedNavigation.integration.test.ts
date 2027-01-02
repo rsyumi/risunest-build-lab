@@ -2252,54 +2252,6 @@ describe('selected chat list edits', () => {
         },
     )
 
-    it('replaces texts of the chat search in one stored change and undoes it, without loading the chat', async () => {
-        await withWindowedWriters(async ({ app, history, window, splice, reopen }) => {
-            const { runtime } = app
-            const { chatSearchHost } = await import('../chatSearch/chatSearchHost')
-            const readConversation = vi.spyOn(runtime.store, 'readConversation')
-            const controller = window(40, history.slice(40))
-            const unsaved = { ...history[40], data: 'Unsaved edit' }
-            expect(controller.applyRange(0, 1, [unsaved], 'edit')).toBe(true)
-            const edit = (index: number, before = history[index].data) => ({ index, chatId: history[index].chatId, before, after: `New text ${index}` })
-
-            // Another writer moves the messages after the search found them, and one message changed since.
-            const commit = runtime.store.commit.bind(runtime.store)
-            const first = { role: 'char', data: 'Received', chatId: 'received' } as Message
-            let received = false
-            const written: string[][] = []
-            vi.spyOn(runtime.store, 'commit').mockImplementation(async (request) => {
-                const texts = (request.conversations ?? []).flatMap(change => 'messages' in change ? change.messages.map(({ data }) => data) : [])
-                if (!received && texts.includes('New text 5')) {
-                    received = true
-                    await splice(0, 0, [first])
-                }
-                const result = await commit(request)
-                written.push(texts)
-                return result
-            })
-            const places = await chatSearchHost.write([edit(5), edit(40), edit(41, 'Another text'), edit(200)])
-            expect(places).toEqual([6, null, null, 201])
-            expect(written).toEqual([['Unsaved edit'], ['New text 5', 'New text 200']])
-
-            const replaced = [first, ...history]
-            replaced[41] = unsaved
-            const original = [...replaced]
-            for (const index of [5, 200]) replaced[index + 1] = { ...history[index], data: `New text ${index}` }
-            const reader = await reopen()
-            const stored = async () => (await reader.readConversation(ownerId, selectedId))!.value.message
-            expect(await stored()).toEqual(replaced)
-            expect(await chatSearchHost.openReader()!.read(0, 261)).toEqual(replaced)
-
-            await expect(chatSearchHost.write([5, 200].map(index => (
-                { index: index + 1, chatId: history[index].chatId, before: `New text ${index}`, after: history[index].data }
-            )))).resolves.toEqual([6, 201])
-            expect(await stored()).toEqual(original)
-            expect(runtime.getSelectedConversationMode()).toBe('windowed')
-            expect(readConversation).not.toHaveBeenCalled()
-            controller.release()
-        })
-    })
-
     it('replans the same row across two consecutive revision conflicts, including a page boundary', async () => {
         await withWindowedWriters(async ({ app, history, window, splice, reopen }) => {
             const controller = window(127, history.slice(127))

@@ -5,10 +5,9 @@ import { acquireCompleteConversation, getActiveConversationSession, getPersisten
 import { PersistentConversationViewportSource } from '../conversationViewportSource'
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { activeRerollConversations } from '../durableReroll'
-import { isGenerationIn } from '../process/generationState'
+import { doingChat } from '../process/generationState'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { applyMessageTextEdits, type MessageTextEdit } from './messageTextEdits'
-import { storeMessageTextEdits } from './storedTextEdits'
 import type { ConversationReader } from './conversationTexts'
 
 /** What the chat search needs from the app. */
@@ -28,11 +27,6 @@ function current() {
     const character = DBState.db.characters[get(selectedCharID)]
     const conversation = character?.chats[character.chatPage]
     return character && conversation ? { character, conversation } : null
-}
-
-function chatIdentity(): string | null {
-    const open = current()
-    return open?.conversation.id ? `${open.character.chaId}/${open.conversation.id}` : null
 }
 
 function shownFirstMessage(): string | null {
@@ -96,28 +90,12 @@ const operations = createSelectedConversationOperations({
 })
 
 function isGenerating(): boolean {
-    const open = current()
-    const id = open?.conversation.id ?? ''
-    return isGenerationIn(open?.character.chaId ?? '', id) || (!!id && get(activeRerollConversations).includes(id))
+    const id = current()?.conversation.id
+    return get(doingChat) || (!!id && get(activeRerollConversations).includes(id))
 }
-
-/** Other changes of the chat that a write makes way for before it is given up. */
-const WRITE_ATTEMPTS = 5
 
 async function write(edits: readonly MessageTextEdit[]): Promise<readonly (number | null)[]> {
-    const identity = chatIdentity()
-    const mayWrite = () => chatIdentity() === identity && !isGenerating()
-    for (let attempt = 0; attempt < WRITE_ATTEMPTS && mayWrite(); attempt++) {
-        const runtime = getPersistentDataRuntime()
-        if (!runtime.captureSelectedConversationAuthority()?.overlay) return writeComplete(edits)
-        const places = await storeMessageTextEdits(runtime, edits, mayWrite)
-        if (places) return places
-    }
-    return []
-}
-
-/** Writes to a chat whose messages are all in memory. */
-async function writeComplete(edits: readonly MessageTextEdit[]): Promise<readonly (number | null)[]> {
+    if (isGenerating()) return []
     if (!getPersistentDataRuntime().captureSelectedConversationTarget()) {
         const open = current()
         if (!open || isMetadataOnlySelectedConversation(open.conversation)) return []
@@ -135,7 +113,10 @@ async function writeComplete(edits: readonly MessageTextEdit[]): Promise<readonl
 }
 
 export const chatSearchHost: ChatSearchHost = {
-    chatIdentity,
+    chatIdentity() {
+        const open = current()
+        return open?.conversation.id ? `${open.character.chaId}/${open.conversation.id}` : null
+    },
     openReader,
     subscribe,
     isGenerating,

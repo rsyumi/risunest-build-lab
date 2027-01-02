@@ -189,7 +189,7 @@
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
             <div
-                class="resize absolute inset-y-0 left-0 z-20 w-2 cursor-col-resize touch-none focus:outline-hidden"
+                class="resize-handle absolute inset-y-0 left-0 z-20 w-2 cursor-col-resize touch-none focus:outline-hidden"
                 role="separator"
                 aria-orientation="vertical"
                 aria-label={chatText.resize}
@@ -288,7 +288,7 @@
 </div>
 
 <style>
-    .resize::after {
+    .resize-handle::after {
         content: "";
         position: absolute;
         inset-block: 0;
@@ -298,7 +298,7 @@
         transition: background-color 0.15s;
     }
 
-    .resize:is(:hover, :active, :focus-visible)::after {
+    .resize-handle:is(:hover, :active, :focus-visible)::after {
         background-color: var(--risu-theme-borderc);
     }
 

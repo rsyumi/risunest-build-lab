@@ -214,7 +214,7 @@ function jsonEqual(left: unknown, right: unknown): boolean {
         leftEntries.every(([key, value]) => Object.hasOwn(rightRecord, key) && jsonEqual(value, rightRecord[key]))
 }
 
-export function isTurnStart(message: Message): boolean {
+function isTurnStart(message: Message): boolean {
     return message.role === 'user' && !message.isComment
 }
 

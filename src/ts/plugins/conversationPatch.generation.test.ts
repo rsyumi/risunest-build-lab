@@ -84,7 +84,6 @@ import { doingChat, sendChat } from '../process/index.svelte'
 import { createRisunestPrivateApi } from './apiV3/risunestPrivateApi'
 import { conversationPatchAccess } from './conversationPatchHost'
 import { normalizeConversationPatchInput } from './conversationPatch'
-import { noteNativeSend, reserveGeneration } from '../process/generationState'
 import { activeRerollConversations, moveResponseCandidate } from '../durableReroll'
 import { precomputedResponseVariants, responseEditReplacement } from '../responseVariants'
 import { whileStreaming, finalText, liveMessage } from '../process/tests/streamingPluginWrites'
@@ -384,19 +383,6 @@ describe.each([false, true])('plugin conversation patch from a beforeRequest rep
         expect(stored.message[0]).not.toHaveProperty('__cancelled')
         expect(stored.message[0]).not.toHaveProperty('__reroll')
         expect(stored.message.at(-1)?.data).toBe('answer')
-    })
-
-    it('writes a message of the open conversation while a native send answers another one', async () => {
-        const reservation = reserveGeneration()!
-        try {
-            const patch = () => patches.patchConversation({
-                ...target, mutationId: 'beside-a-native-send', messages: [{ index: 0, messageId: 'user-message', set: { data: 'hello' } }],
-            })
-            noteNativeSend(target)
-            await expect(patch()).resolves.toMatchObject({ status: 'busy' })
-            noteNativeSend({ ...target, conversationId: 'another-chat' })
-            await expect(patch()).resolves.toMatchObject({ status: 'applied' })
-        } finally { reservation.release() }
     })
 
     it('resolves moved patch targets on the streaming owner and records the result only after saving', async () => {

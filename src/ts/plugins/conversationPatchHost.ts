@@ -2,7 +2,7 @@ import { get } from 'svelte/store'
 import { activeRerollConversations } from '../durableReroll'
 import { isGenerationRequestPhaseOpen, trackConversationPatch } from '../process/generationRequestPhase'
 import { getGenerationOutputPhase, type GenerationOutputPhase, type GenerationOutputWrite } from '../process/generationOutputPhase'
-import { isGenerationIn } from '../process/generationState'
+import { doingChat } from '../process/index.svelte'
 import {
     acquireCompleteConversation,
     captureSelectedConversationTarget,
@@ -227,7 +227,7 @@ export const conversationPatchAccess = createConversationPatchAccess({
     getSelectedConversation,
     isConversationGenerating: (target) => {
         if (get(activeRerollConversations).includes(target.conversationId)) return true
-        if (!isGenerationIn(target.characterId, target.conversationId)) return false
+        if (!get(doingChat)) return false
         const selected = captureSelectedConversationTarget()
         return selected?.characterId === target.characterId && selected.conversationId === target.conversationId
     },
