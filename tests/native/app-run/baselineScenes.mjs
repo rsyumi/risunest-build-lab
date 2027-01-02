@@ -107,11 +107,16 @@ function onButtonClick(id, data)
     look(id)
     setChatVar(id, "rung", tostring((tonumber(getChatVar(id, "rung")) or 0) + 1))
 end`
-function keeperCard(chaId, name, count, size) {
+/** The script with less of the work before a request, so that the difference tells what each kind of it takes. */
+function keeperWith({ start, request }) {
+    const parts = [/listenEdit\("editRequest"[^]*?\nend\)/, /function onStart\(id\)[^]*?\nend/]
+    return keeper.replace(parts[0], () => request ? `listenEdit("editRequest", function(id, value) ${request} end)` : '').replace(parts[1], () => `function onStart(id) ${start} end`)
+}
+function keeperCard(chaId, name, count, size, script = keeper) {
     const value = usualCard(chaId, name), [only] = value.chats
     only.message = messages(chaId, count, index => `D${String(index).padStart(4, '0')}z ${prose(index, size)}${index % 2 ? `\n\n[status|HP:${50 + index % 50}|MP:${index % 30}|Place:Harbour|Items:rope,lantern,brass key,letter ${index}]` : ''}`)
     Object.assign(value, { desc: 'Keeper of {{getvar::turns}}.', customscript: value.customscript.filter(({ comment }) => comment !== 'status') })
-    value.triggerscript[0].effect[0].code = keeper
+    value.triggerscript[0].effect[0].code = script
     return value
 }
 
@@ -202,6 +207,12 @@ export const chats = {
     luacard: { character: 'luacard', chat: 'luacard-chat', count: 500, final: 'D0499z[^]*HP \\d+ / MP \\d+', raw: '\\[status\\|', more: () => [keeperCard('luacard', 'Keeper', 500, 950)], preset, tail: kept, rings: true },
     // 2,000 messages of 2 KB, which the script reads as a whole. Fewer sends, since each takes longer.
     lualong: { character: 'lualong', chat: 'lualong-chat', count: 2000, final: 'D1999z[^]*HP \\d+ / MP \\d+', raw: '\\[status\\|', more: () => [keeperCard('lualong', 'Long keeper', 2000, 2000)], preset, tail: kept, rings: true, sends: 6 },
+    ...Object.fromEntries(Object.entries({
+        luabare: { start: 'setChatVar(id, "turns", "no")' },
+        luaread: { start: 'setChatVar(id, "turns", tostring(#getFullChat(id)))' },
+        luascan: { start: 'local messages, seen = look(id) setChatVar(id, "turns", messages .. " messages, " .. seen .. " with a status")' },
+        luagiven: { start: 'setChatVar(id, "turns", "no")', request: 'return value' },
+    }).map(([id, parts]) => [id, { character: 'lualong', chat: 'lualong-chat', count: 2000, final: 'D1999z[^]*HP \\d+ / MP \\d+', raw: '\\[status\\|', more: () => [keeperCard('lualong', 'Long keeper', 2000, 2000, keeperWith(parts))], preset, tail: kept, sends: 5, reply: false }])),
     long: { character: 'long', chat: 'long-a', count: 2000, final: 'A1999z', preset },
     scripted: { character: 'scripted', chat: 'scripted-long', count: 2000, final: 'D1999z[^]*mood is calm\\s*\\d+ of \\d+ bright', each: 'lua \\d+\\s*$', raw: '\\[\\[mood:|\\{\\{', preset, tail: [' [[mood:glad]]', 'mood is glad\\s*lua \\d+'] },
     rules: { character: 'rules', chat: 'rules-chat', count: 200, final: '«300199»', each: '«\\d+»', more: () => [rulesCard()], preset, tail: ['[[end:9999]]', '«9999»'], asked: ' [[end:1]]',

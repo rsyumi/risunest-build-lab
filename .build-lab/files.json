@@ -36009,8 +36009,8 @@
     {
       "path": "tests/native/app-run/baselineScenes.mjs",
       "mode": "100644",
-      "bytes": 16842,
-      "sha256": "6df9db81bdc79d51cdfa39021f936d6192f254d60fb7c515d64048319052461d"
+      "bytes": 17996,
+      "sha256": "12d84e3e2085cdadf9dc6b4516e009d2dd10509813f67e003c00ceca5ddca0d4"
     },
     {
       "path": "tests/native/app-run/callCounts.mjs",
