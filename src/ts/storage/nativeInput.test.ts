@@ -93,6 +93,15 @@ async function commitInput(store: PersistentDataStore, request: InputRequest, em
     return { kind: 'committed', revision, affectedUnitKeys: [MESSAGES_KEY], emotions }
 }
 
+/** What another writer stores without the page: a setting and the name of the open chat. */
+const storeElsewhere = async (store: PersistentDataStore, name: string) => store.commit({ expectedRevision: (await store.readRoot()).revision,
+    unitMutations: [['root', 'customBackground'], ['conversation', TARGET.characterId, TARGET.conversationId, 'name']]
+        .map(key => ({ type: 'set', key: JSON.stringify(key), value: name })) })
+
+/** Native's answer to a request that names an older revision than the newest. */
+const passed = async (store: PersistentDataStore, request: InputRequest): Promise<NativeInputReply | null> =>
+    (await store.readRoot()).revision === request.expectedRevision ? null : { kind: 'stale', reason: 'revision' }
+
 const requests = () => native.invoke.mock.calls.map(([command, args]) => {
     expect(command).toBe('native_script_input')
     return (args as { request: InputRequest }).request
@@ -246,8 +255,12 @@ describe('runNativeInput', () => {
 
     it('runs again under a new request ID while other revisions land first, up to a limit', async () => {
         const { store, runtime } = await inputRuntime()
-        native.invoke.mockResolvedValueOnce({ kind: 'stale', reason: 'revision' }).mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
-            .mockImplementationOnce(async (_command, { request }) => commitInput(store, request))
+        const others = ['First', 'Second']
+        native.invoke.mockImplementation(async (_command, { request }) => {
+            const name = others.shift()
+            if (name) await storeElsewhere(store, name)
+            return await passed(store, request) ?? commitInput(store, request)
+        })
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
         expect(new Set(requests().map(request => request.requestId)).size).toBe(3)
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
@@ -257,6 +270,21 @@ describe('runNativeInput', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
             message: language.chatConversationActionFailed })
         expect(requests()).toHaveLength(8)
+    })
+
+    it.each(['windowed', 'complete'] as const)('shows what others stored while an input script ran beside its message (%s chat)', async mode => {
+        const { store, runtime } = await inputRuntime(mode === 'windowed')
+        expect(runtime.getSelectedConversationMode()).toBe(mode)
+        const before = runtime.revision
+        native.invoke.mockImplementation(async (_command, { request }) => {
+            for (const name of ['First', 'Second']) await storeElsewhere(store, name)
+            return commitInput(store, { ...request, expectedRevision: request.expectedRevision + 2 })
+        })
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
+        expect(requests()).toHaveLength(1)
+        expect(runtime.revision).toBe(before + 3)
+        expect([getDatabase().customBackground, getDatabase().characters[1].chats[0].name]).toEqual(['Second', 'Second'])
+        expect(runtime.getActiveConversationViewportSource()!.snapshot().totalMessages).toBe(3)
     })
 
     it('waits for the reply of a native generation that holds the conversation, until Stop', async () => {
@@ -516,6 +544,30 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const saved = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
         expect(saved.scriptstate).toEqual({ $a: 'h' })
         expect(saved.message.map(message => message.data)).toEqual(['m1 row', 'Edited.', 'hello User'])
+    })
+
+    it('runs the handlers once when others stored something before every part of the stage', async () => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        const invoke = native.invoke.getMockImplementation()!
+        const met = new Set<unknown>()
+        let refusal: Promise<NativeInputReply | null> = Promise.resolve(null)
+        native.invoke.mockImplementation(async (command, args) => {
+            const request = args.request as InputRequest | undefined
+            if (request) refusal = (async () => {
+                if (!met.has(request.phase)) await storeElsewhere(store, String(request.phase))
+                met.add(request.phase)
+                return passed(store, request)
+            })()
+            const refused = await refusal
+            return request && refused || invoke(command, args)
+        })
+        const handler = vi.fn((text: string) => text)
+        pluginV2.editinput.add(handler)
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(handler).toHaveBeenCalledOnce()
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger', 'trigger', 'handlers', 'handlers', 'chained', 'chained'])
+        expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
     })
 
     it.each(['refused', 'open'] as const)('runs the trigger and the handlers of a press once beside a writer that outlasts several tries (%s commit)', async left => {

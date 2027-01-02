@@ -27747,14 +27747,14 @@
     {
       "path": "src/ts/process/nativeInteraction.test.ts",
       "mode": "100644",
-      "bytes": 38769,
-      "sha256": "2273d1d24caaa9ec44c9737d929d194719727a4896ba09abbb0cf316e167e462"
+      "bytes": 39402,
+      "sha256": "38b57b7cf85bf4258b69ac1c88e34612e26a463f2d91b2e349479869cca35b9e"
     },
     {
       "path": "src/ts/process/nativeInteraction.ts",
       "mode": "100644",
-      "bytes": 19925,
-      "sha256": "77069f078bea90bb4b590ba1cad19fe999609446637c78736f0b87980ddd964e"
+      "bytes": 20103,
+      "sha256": "847d76e0652fec5fc0d0d9678595d3cff1faee634cbe67ae4d1a8f8328415822"
     },
     {
       "path": "src/ts/process/nativeLiveReply.svelte.ts",
@@ -30381,14 +30381,14 @@
     {
       "path": "src/ts/storage/nativeInput.test.ts",
       "mode": "100644",
-      "bytes": 50587,
-      "sha256": "01776a57593a19171b2fd97335eab8c2a3b52889c070cb85c1f7d32604cad24f"
+      "bytes": 53730,
+      "sha256": "d47ad5febda684ab31253d47337ef0a4c78e3703fc7e3e0e8f374e650fe9990c"
     },
     {
       "path": "src/ts/storage/nativeInput.ts",
       "mode": "100644",
-      "bytes": 23947,
-      "sha256": "3b2b125543dca442572b3db94cc2bea4e04cf5b7cb3e5d2fa2caa0694b249319"
+      "bytes": 24071,
+      "sha256": "47f918b7d8087b7f08f73d9b3f3246ea1ff24687e065d3f29d91487e7b6712b4"
     },
     {
       "path": "src/ts/storage/nativeJpegAssetImport.test.ts",
@@ -30579,8 +30579,8 @@
     {
       "path": "src/ts/storage/nativeScriptCommit.ts",
       "mode": "100644",
-      "bytes": 8622,
-      "sha256": "623839ed1b72ec781990665e18dbff0befeda048269f27a145152c70712d3f43"
+      "bytes": 9038,
+      "sha256": "53dd5154d1bcac9d4e9b811a34493fd074fbce20c0ffea4800d1b0379b67f9e5"
     },
     {
       "path": "src/ts/storage/nativeTranslatorPresetRoute.ts",
@@ -30717,8 +30717,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 242977,
-      "sha256": "dfceeeff43f3419b658b56cb8197b43b214553be1c236954abbaca1c819d538c"
+      "bytes": 243036,
+      "sha256": "0a46a5e12efb3daab95c7a144b6a2b4615ab83d3e19ed058c58d099db7d4409a"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",

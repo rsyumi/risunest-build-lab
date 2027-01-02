@@ -9,7 +9,7 @@ import { getEffectivePresetId } from '../storage/effectiveIdentityState'
 import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeEnd, type NativeLuaNotice } from '../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import type { TakeoverAsk } from '../storage/commitTakeover'
-import { runNativeScriptCommand, type NativeScriptCommitted } from '../storage/nativeScriptCommit'
+import { adoptNewerRevision, runNativeScriptCommand, type NativeScriptCommitted } from '../storage/nativeScriptCommit'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { SelectedConversationPromotionStaleError } from '../storage/activeWorkingSet.svelte'
 import { getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
@@ -212,6 +212,7 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
                 if (refused === ATTEMPTS) throw new Error(language.chatConversationActionFailed, { cause: reason })
                 // The other writer needs a moment to finish.
                 if (refused) await new Promise(resolve => setTimeout(resolve, refused * 50))
+                if (reason === 'revision') await adoptNewerRevision(runtime)
                 reply = await store(() => ({ kind: 'commit', segment }))
             } else if (reply.kind === 'pending' || reply.kind === 'committed') {
                 reply = await exchange(STATUS, { operation, halt: null, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS })
@@ -294,6 +295,7 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
             }
             if (outcome.reason === 'missing-character' || outcome.reason === 'missing-conversation') throw new ConversationSessionInactiveError()
             if (attempt === ATTEMPTS) throw new Error(language.chatConversationActionFailed, { cause: outcome.reason })
+            if (outcome.reason === 'revision') await adoptNewerRevision(runtime)
         }
     }
     // The scripts of a composer send run at once, since they may wait for what a press writes.

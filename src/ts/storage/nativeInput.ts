@@ -20,7 +20,7 @@ import { getDeviceSettings } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
 import { stalledRecoveryMessage, type NativeGenerationHost, type NativeLuaNotice, type NativePluginParticipation } from './nativeGeneration'
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
-import { runNativeScriptCommand, type NativeScriptCall, type NativeScriptCommitted, type NativeScriptTarget } from './nativeScriptCommit'
+import { adoptNewerRevision, runNativeScriptCommand, type NativeScriptCall, type NativeScriptCommitted, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 import { isStoreBusy, onceStoreFree } from './storeBusy'
 
@@ -290,8 +290,9 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             case 'interactive':
                 return runInteractively(runtime, submit, text)
             case 'stale':
-                if (reply.reason === 'revision' && attempt < ATTEMPTS) continue
-                return ended(language.chatConversationActionFailed)
+                if (reply.reason !== 'revision' || attempt === ATTEMPTS) return ended(language.chatConversationActionFailed)
+                await adoptNewerRevision(runtime)
+                continue
             case 'failed':
                 return ended(reply.message ?? failureMessage(reply.name))
             case 'cancelled':
@@ -380,8 +381,9 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
                 }
                 return runStage(runtime, submit, reply.text, 'chained')
             case 'stale':
-                if (reply.reason === 'revision' && attempt < ATTEMPTS) continue
-                return ended(language.chatConversationActionFailed)
+                if (reply.reason !== 'revision' || attempt === ATTEMPTS) return ended(language.chatConversationActionFailed)
+                await adoptNewerRevision(runtime)
+                continue
             case 'failed':
                 return ended(reply.message ?? failureMessage(reply.name))
             case 'cancelled':

@@ -106,6 +106,7 @@ function native(runs: readonly (readonly Part[] | NativeInteractionReply)[], los
         requests.push(request)
         if (request.step.kind === 'start') {
             if (active.has(request.operation)) return { kind: 'pending' }
+            if ((await store.readRoot()).revision !== request.expectedRevision) return { kind: 'stale', reason: 'revision' }
             const run = next.shift()!
             if ('kind' in run) return run
             active.set(request.operation, { parts: run as readonly Part[], at: 0, left: false, replies: new Map() })
@@ -335,9 +336,17 @@ describe('runChatInteraction', () => {
     })
 
     it('tries a start and a part again that another writer kept from the store', async () => {
-        const run = native([{ kind: 'stale', reason: 'revision' }, [{ refused: 'protected-target', variables: { $a: '1' }, end: {} }]])
-        await runChatInteraction(press, () => 0, operations())
-        expect(run.steps()).toEqual(['start', 'start', 1, 1])
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, refused: 'protected-target', variables: { $a: '1' }, end: {} }]])
+        const storeElsewhere = async (id: string) => store.commit({ expectedRevision: (await store.readRoot()).revision,
+            conversations: [{ type: 'replace-range', characterId: 'char-a', conversationId: 'a-chat', start: 1, deleteCount: 0, messages: [row(id)] }] })
+        await storeElsewhere('a2')
+        const running = runChatInteraction(press, () => 0, operations())
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start', 'start']))
+        await storeElsewhere('a3')
+        dialog.resolve()
+        await running
+        expect(run.steps()).toEqual(['start', 'start', 1, 1, 1])
         expect(run.requests[1].operation).not.toBe(run.requests[0].operation)
         expect(live().scriptstate).toEqual({ $a: '1' })
     })

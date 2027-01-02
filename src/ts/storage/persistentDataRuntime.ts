@@ -729,7 +729,7 @@ export interface NativeScriptCommit {
     /** The conversation the script ran in. */
     readonly characterId: string
     readonly conversationId: string
-    /** The revision the command was built on. */
+    /** The revision the command was called with. Other writers can have committed between it and `revision`. */
     readonly expectedRevision: DataRevision
     readonly libraryIdentity: string
     /** The sync binding the command was called under; native refuses another, so adoption does not check it. */
@@ -1554,7 +1554,7 @@ export function createPersistentDataRuntime(
         const variables = watchChatVariables(target)
         const owed = new Set<string>()
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            await projectNativeCommit({ ...commit, base: commit.expectedRevision, owed, variableReaders: variables.capture() }, target, null, assertCurrent)
+            await projectNativeCommit({ ...commit, base: commit.revision - 1, owed, variableReaders: variables.capture() }, target, null, assertCurrent)
         })
         // A generation guarding the target follows the baseline this projection moved.
         repinNativeBaselines()

@@ -1,6 +1,6 @@
 import { withCommitTakeover, type CommitTakeover, type TakeoverAsk } from './commitTakeover'
 import { ConversationJournalConflictError } from './conversationJournalRebase'
-import type { DataRevision } from './persistentDataStore'
+import { readCurrentRevision, type DataRevision } from './persistentDataStore'
 import { NativeGenerationAdoptionError, type NativeScriptCommit, type PersistentDataRuntime } from './persistentDataRuntime'
 import type { PersistentMutationToken } from './saveCoordinator'
 
@@ -37,6 +37,12 @@ export interface NativeScriptCommandResult<Reply extends NativeScriptReply> {
     readonly reply: Reply
     /** How a `committed` reply was adopted; null for any other reply. */
     readonly adoption: NativeScriptCommitAdoption | null
+}
+
+/** Takes over what other writers committed, so that the next command is called with the newest revision. */
+export async function adoptNewerRevision(runtime: Pick<PersistentDataRuntime, 'store' | 'revision' | 'adoptObservedRevision'>): Promise<void> {
+    const newest = await readCurrentRevision(runtime.store)
+    if (newest > runtime.revision) await runtime.adoptObservedRevision(newest)
 }
 
 /** Adoptions of one commit, each after a save placed what kept the one before out. */
