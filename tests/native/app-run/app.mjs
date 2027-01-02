@@ -417,7 +417,7 @@ export class App {
         }
         const { app, page, rest } = this.members
         const found = await this.meter.ask(`usage ${[app, ...page, ...rest].join(' ')}`)
-        const sum = pids => pids.reduce((sum, pid) => { const { privateBytes = 0, workingSet = 0, top = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + privateBytes / 1e6, rssMb: sum.rssMb + workingSet / 1e6, topMb: sum.topMb + top / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, rssMb: 0, topMb: 0, cpuMs: 0 })
+        const sum = pids => pids.reduce((sum, pid) => { const { privateBytes = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + privateBytes / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, cpuMs: 0 })
         return { app: { ...sum([app]), writtenMb: (found[app]?.written ?? 0) / 1e6 }, page: sum(page), rest: sum(rest) }
     }
 

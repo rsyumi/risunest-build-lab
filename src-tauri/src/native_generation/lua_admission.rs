@@ -13,7 +13,7 @@ use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::history::HistoryRef;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
 use risunest_ir::{Budget, Charge, Error as IrError, Text, Value as Ir};
-use risunest_native_lua_experimental::Limits;
+use risunest_lua_engine::Limits;
 use risunest_triggers::{input::TriggerInput, runner::{self, LuaSource}};
 use serde_json::Value;
 use std::{borrow::Cow, collections::{HashMap, VecDeque}, mem::size_of, sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, RecvTimeoutError}, Arc, Mutex, OnceLock, PoisonError},
@@ -1224,7 +1224,7 @@ mod tests {
     // The page answers one call at a time.
     #[test]
     fn a_page_call_waits_while_the_page_answers_a_model_call() {
-        use risunest_native_lua_experimental::HostValue;
+        use risunest_lua_engine::HostValue;
         use std::{cell::RefCell, task::Poll};
 
         let (_directory, mut store, intent) = stored(&database(&json!({})));

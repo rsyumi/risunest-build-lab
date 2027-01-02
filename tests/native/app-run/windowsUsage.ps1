@@ -23,7 +23,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         foreach ($id in $ids) {
             try {
                 $process = [Diagnostics.Process]::GetProcessById([int]$id)
-                $answer[$id] = @{ privateBytes = $process.PrivateMemorySize64; workingSet = $process.WorkingSet64; top = $process.PeakPagedMemorySize64; topWorkingSet = $process.PeakWorkingSet64; cpuMs = [math]::Round($process.TotalProcessorTime.TotalMilliseconds); written = [AppRunUsage]::Written($process.Handle) }
+                $answer[$id] = @{ privateBytes = $process.PrivateMemorySize64; cpuMs = [math]::Round($process.TotalProcessorTime.TotalMilliseconds); written = [AppRunUsage]::Written($process.Handle) }
                 $process.Dispose()
             } catch { }
         }

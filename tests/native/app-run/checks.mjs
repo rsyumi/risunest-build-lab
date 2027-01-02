@@ -348,10 +348,15 @@ async function loaded(s) {
     return ms
 }
 
-/** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
+/**
+ * Rows of a chat that was just opened, and the page-out after a reply, can still be under way. The page lets go of a whole
+ * chat half a second after the last step of a write, which a slow disk makes long, so the second begins at its answer.
+ */
 export async function atRest(s) {
-    const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
-    await until(() => Date.now() - (s.app.ipc.findLast(working)?.at ?? 0) > 1_000, 'the page at rest')
+    const working = ({ command }) => command === 'render_display_start' || command.startsWith('pds_commit')
+    // A call that went away with its page never gets an answer.
+    const ended = ({ at, ms }) => at + (ms ?? Math.min(Date.now() - at, 10_000))
+    await until(() => !s.app.ipc.some(call => working(call) && Date.now() - ended(call) <= 1_000), 'the page at rest')
 }
 
 /** The messages above the last reply keep what the screen built for them, and the page reads no whole chat. */
