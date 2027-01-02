@@ -3,7 +3,7 @@
   "generator": "benchmarks/generation-send/ollama-editprocess-oracle.test.ts",
   "fixtureSha256": "364e4a5d790c818b1edcacdaf582fc20e62885b467c77ac18cd012d51c35dd74",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "7b9c21ec42e9488c856a1f03194fc1498f2429d5006cd87b5fecf504d45f1595",
+    "src/ts/process/index.svelte.ts": "507f66897fcc13338208c57111a480f87517e104e072210280aa9fe8c76c94d3",
     "src/ts/process/scripts.ts": "192bd76698c7e69a0727bafb458daac308164472919f0266a12df85998add8e9",
     "src/ts/plugins/plugins.svelte.ts": "ea7254510cc43609234dd0d92c3828ab8ca6815d540f4149df99cd5551217896",
     "src/ts/plugins/apiV3/v3.svelte.ts": "b14efb344c28949fd807b2addfa1b1e42b1a1c4e93461f6615fe98732693e152",
@@ -645,6 +645,11 @@
               "key": "o",
               "ctrl": true,
               "action": "loadout"
+            },
+            {
+              "key": "f",
+              "ctrl": true,
+              "action": "chatSearch"
             }
           ],
           "customModels": [],
@@ -1749,6 +1754,11 @@
               "key": "o",
               "ctrl": true,
               "action": "loadout"
+            },
+            {
+              "key": "f",
+              "ctrl": true,
+              "action": "chatSearch"
             }
           ],
           "customModels": [],

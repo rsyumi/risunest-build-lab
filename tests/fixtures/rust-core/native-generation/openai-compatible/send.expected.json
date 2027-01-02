@@ -3,8 +3,8 @@
   "generator": "benchmarks/generation-send/openai-oracle.test.ts",
   "fixtureSha256": "fdcbaef69bebc34ae2987f0da4ed29b8a31d6b697c712697089a722552ab70b2",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "7b9c21ec42e9488c856a1f03194fc1498f2429d5006cd87b5fecf504d45f1595",
-    "src/ts/process/request/request.ts": "f697ecc47792ed4c0a23939f863532534c8842e4f9174c76aeaf0e2abb4f3fff",
+    "src/ts/process/index.svelte.ts": "507f66897fcc13338208c57111a480f87517e104e072210280aa9fe8c76c94d3",
+    "src/ts/process/request/request.ts": "cb0865ac7d01352fc963e2445e0339d04c9a76aa217a2278ae202e0038662383",
     "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
@@ -641,6 +641,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

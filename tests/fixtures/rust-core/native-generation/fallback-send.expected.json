@@ -649,6 +649,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

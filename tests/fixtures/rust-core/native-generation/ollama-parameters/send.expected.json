@@ -3,13 +3,13 @@
   "generator": "benchmarks/generation-send/ollama-parameters.oracle.test.ts",
   "fixtureSha256": "a0b2f56f996efc28ef815139d867e9f7055d5190864028c2999092e515a69aba",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/index.svelte.ts": "507f66897fcc13338208c57111a480f87517e104e072210280aa9fe8c76c94d3",
+    "src/ts/process/request/request.ts": "cb0865ac7d01352fc963e2445e0339d04c9a76aa217a2278ae202e0038662383",
     "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
     "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/responses.ts": "fd89cc909824b08869d1a750c109966f15e0421507a726524bc435951f69c4a1",
-    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb"
+    "src/ts/process/request/anthropic.ts": "5d11f11b48058ffdeed839552e849fe8b4edcc29a19cabc6088ccb33bee7a48e",
+    "src/ts/globalApi.svelte.ts": "c32ae0c47168f15282d6d175bc5dcfe3f8d26e6c7c61b42c452ad270ebb7eda1"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -682,6 +682,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

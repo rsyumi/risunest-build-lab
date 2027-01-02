@@ -10,7 +10,7 @@
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
     "src/ts/parser/parser.svelte.ts": "29e827f1c8da4299f058975cc28e07bbaea271e187b6593556b04cbb879cd4af",
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/process/index.svelte.ts": "7b9c21ec42e9488c856a1f03194fc1498f2429d5006cd87b5fecf504d45f1595",
+    "src/ts/process/index.svelte.ts": "507f66897fcc13338208c57111a480f87517e104e072210280aa9fe8c76c94d3",
     "src/ts/process/historyWindowSelection.ts": "4d06cd88b394cf4e9185bd52eb3835c59d85ea2e72d7268cea9300492fb42b1d",
     "src/ts/storage/database.svelte.ts": "8bb001313b541bccd29e545e679009f69721fa39833c6a32c1f5dd46e93581a4",
     "src/ts/plugins/plugins.svelte.ts": "ea7254510cc43609234dd0d92c3828ab8ca6815d540f4149df99cd5551217896",
@@ -649,6 +649,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

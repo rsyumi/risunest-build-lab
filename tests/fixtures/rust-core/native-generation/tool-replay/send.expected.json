@@ -3,21 +3,21 @@
   "generator": "benchmarks/generation-send/tool-replay-send.oracle.test.ts",
   "fixtureSha256": "b9b3d719de522d49cb547f690694fea9b788c02ed9870a82a58d5079676d9add",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/index.svelte.ts": "507f66897fcc13338208c57111a480f87517e104e072210280aa9fe8c76c94d3",
+    "src/ts/process/request/request.ts": "cb0865ac7d01352fc963e2445e0339d04c9a76aa217a2278ae202e0038662383",
     "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/globalApi.svelte.ts": "c32ae0c47168f15282d6d175bc5dcfe3f8d26e6c7c61b42c452ad270ebb7eda1",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
-    "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
+    "src/ts/alert.ts": "dd8fd6e8d6dd8c4b97bbbac180d83ce228e335879d90030c22232dd452f7f8fd",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122",
+    "src/ts/storage/database.svelte.ts": "8bb001313b541bccd29e545e679009f69721fa39833c6a32c1f5dd46e93581a4",
     "src/ts/storage/effectiveIdentityState.ts": "3090d1240687f6cad551ff79801b33c79a4407b02e76f1c4eaea46be88913a18",
     "src/ts/process/request/openAI/responses.ts": "fd89cc909824b08869d1a750c109966f15e0421507a726524bc435951f69c4a1",
     "src/ts/process/request/google.ts": "6c400c6f721ac659d95a1b08354222851586ffdb0071df420eb03c0ccb327c2f",
-    "src/ts/process/mcp/mcp.ts": "d13da399be16834b12b451eaaebb4e08753c55d1c7e8b09329d6616b46556aac"
+    "src/ts/process/mcp/mcp.ts": "115e83863698efb5fa81cf2f8b819fecc90daf3ff49ae0a33b6ac67a3201910e"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -649,6 +649,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

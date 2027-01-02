@@ -3,10 +3,10 @@
   "generator": "benchmarks/generation-send/anthropic-oracle.test.ts",
   "fixtureSha256": "c8430219cafc5f2cedf7678d59d3177c3ea403567b2d2349ae1775c27d0536f3",
   "tsSourceSha256": {
-    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
-    "src/ts/process/nativePluginHost.ts": "67a262fb10e4c0305458d4e32ec0f3363ed057a895f75440c91c426031e66453",
-    "src/ts/process/nativePluginHostCalls.ts": "1aaca74ffa4b30cb392d879a5aea5f623574a80af36a03e7c69b11232e4aabe7",
+    "src/ts/process/request/anthropic.ts": "5d11f11b48058ffdeed839552e849fe8b4edcc29a19cabc6088ccb33bee7a48e",
+    "src/ts/globalApi.svelte.ts": "c32ae0c47168f15282d6d175bc5dcfe3f8d26e6c7c61b42c452ad270ebb7eda1",
+    "src/ts/process/nativePluginHost.ts": "97e5d5de631dcfd9a63e6a8ac1b5ee03f5c9005ae126b3a3a9f06978ca48b399",
+    "src/ts/process/nativePluginHostCalls.ts": "a55145d7f0f9bb0a29716667d755c6579f27379cd75872fc2a44ea03e9cfbaf3",
     "src/ts/process/nativePluginHostWire.ts": "fac7e59753a6e13d8425183d56771b77dafd4741e2870d8b788e4a6ca17b356a"
   },
   "node": "v24.12.0",
@@ -639,6 +639,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],

@@ -21,7 +21,7 @@
     "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29",
     "src/ts/parser/cbsSyntax.ts": "b9b89da1acbf8d8151bc9eaa1a30bc3cd620ca9e312c1cb35ef8ff5504536b5b",
     "src/ts/parser/chatVar.svelte.ts": "6353c7bf7be04595d04dbc7626d2ce13d1204f7def1745eecae305ca6fa5f0e2",
-    "src/ts/toggleDefinitions.ts": "f6e9485e20e2c85599fa6bb6aa65f18c561a6122e280eb37f798dca3d9ba0e64"
+    "src/ts/toggleDefinitions.ts": "df6be4832d74e8a8be83b9409498a12d5c9aa57308ba744f6a69e7973dd80bdd"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -648,6 +648,11 @@
                 "key": "o",
                 "ctrl": true,
                 "action": "loadout"
+              },
+              {
+                "key": "f",
+                "ctrl": true,
+                "action": "chatSearch"
               }
             ],
             "customModels": [],
