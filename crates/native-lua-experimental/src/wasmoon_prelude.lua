@@ -5,7 +5,7 @@
 -- made when it entered JS, and any other Lua value stays as it was until it reaches Lua again, where `into_lua` converts
 -- it as Wasmoon's pushValue would. A Lua function JS calls runs in a Lua thread of its own and may wait there.
 local make_metatable, new_userdata, new_array, js_text, decline, is_entry, host_error, loaders, wait_until,
-    engine_ms, read_date, elapsed, traceback, used_memory, packed = ...
+    engine_ms, read_date, elapsed, traceback, used_memory, packed, prepare_json = ...
 local type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable =
     type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable
 local math_type, tointeger, floor, fmod, huge = math.type, math.tointeger, math.floor, math.fmod, math.huge
@@ -722,7 +722,10 @@ require = function(name)
     if not loader then
         error("module '" .. name .. "' not found:\n\tno field package.preload['" .. name .. "']\n\tno file './" .. gsub(name, '%.', '/') .. ".lua'", 2)
     end
+    -- The engine itself answers the ordinary calls of this library.
+    local prepared = loader == loaders.json and prepare_json()
     local module = loader(name)
+    if prepared then prepare_json(module) end
     if module ~= nil then loaded[name] = module elseif loaded[name] == nil then loaded[name] = true end
     return loaded[name]
 end

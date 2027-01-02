@@ -94,9 +94,11 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     let is_entry = lua.create_function(move |lua, ()| {
         super::guarded(lua, &entry_panicked, || Ok(lua.current_thread().to_pointer() as usize == entry.get()))
     })?;
-    let (make, create, array) = unsafe {
-        (lua.create_c_function(make_metatable)?, lua.create_c_function(new_userdata)?, lua.create_c_function(new_array)?)
+    let (make, create, array, json) = unsafe {
+        (lua.create_c_function(make_metatable)?, lua.create_c_function(new_userdata)?, lua.create_c_function(new_array)?,
+            lua.create_c_function(ffi::lua_risu_json)?)
     };
+    let prepare_json = json.call::<Function>(())?;
     // A Lua string after a trip through a JS string.
     let text_panicked = panicked.clone();
     let js_text = lua.create_function(move |lua, text: mlua::LuaString| {
@@ -119,7 +121,7 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
     let (listen, handle, end_source, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
         .call::<(Function, Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, host_error, loaders, wait_until,
-            engine_ms, read_date, clock, traceback, used_memory, packed))?;
+            engine_ms, read_date, clock, traceback, used_memory, packed, prepare_json))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
     Ok(Profile { listen, handle, end_source, host_promise, timer, interaction, null })
 }

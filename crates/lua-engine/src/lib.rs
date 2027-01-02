@@ -77,7 +77,8 @@ pub struct Setup<'a> {
     pub limits: Limits,
     /// The shared allowance. Without one only `limits` bound the memory.
     pub memory: Option<Arc<dyn MemoryBudget>>,
-    /// The files `require` finds: name and source.
+    /// The files `require` finds: name and source. An engine may answer calls of the module `json` itself where a script
+    /// cannot tell. One that does not is only slower.
     pub modules: &'a [(&'a str, &'a str)],
     /// The globals the app serves. Of two with one name the later stays.
     pub functions: Vec<(&'a str, Function)>,

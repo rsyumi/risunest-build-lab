@@ -45,7 +45,7 @@ pub fn a_listener_gives_its_text(engine: &dyn Engine) {
 }
 
 /// A script that never ends by itself, for each place it can stay in. `running` says that it is there.
-const ENDLESS: [(&str, &str); 14] = [
+const ENDLESS: [(&str, &str); 16] = [
     ("top level", "running() while true do end"),
     ("protected call", "while true do pcall(function() running() while true do end end) end"),
     ("message handler", "xpcall(error, function() running() while true do end end)"),
@@ -60,6 +60,10 @@ const ENDLESS: [(&str, &str); 14] = [
     ("pattern", "running() return string.match(string.rep('a', 200), string.rep('a*', 20) .. 'z')"),
     ("recursion", "local function again(n) if n > 0 then return again(n - 1) end end running() while true do again(100) end"),
     ("yields", "running() while true do coroutine.yield() end"),
+    // A million times the same table, whose many places are empty.
+    ("encoding", "local json, list = require('json'), {} for i = 1, 1 << 18 do list[i] = i end for i = 1, 1 << 18 do list[i] = nil end
+        for i = 1, 6 do list = {list, list, list, list, list, list, list, list, list, list} end running() json.encode(list)"),
+    ("decoding", "local json, text = require('json'), '[' .. string.rep('[1,\"\\\\n\",{\"a\":2.5}],', 1 << 15) .. '1]' running() while true do json.decode(text) end"),
 ];
 
 // Each script has its own thread, so one that nothing stops fails the test and does not hold it.
@@ -71,7 +75,7 @@ pub fn a_script_is_stopped_wherever_it_stays(engine: &'static dyn Engine) {
             let own = cancellation.clone();
             std::thread::spawn(move || {
                 let running = Function::gated(false, move |_| { let _ = reach.send(()); Gated::Refused });
-                let mut script = Script::open(engine, vec![("running", running)]);
+                let mut script = Script::with(engine, vec![("running", running)], With { modules: json::MODULES, ..With::default() });
                 let time = if cancelled { Duration::from_secs(600) } else { Duration::from_millis(500) };
                 let _ = end.send(script.0.run(Call::Source(source), time, &own));
             });
@@ -178,15 +182,8 @@ pub fn garbage_makes_room_for_a_long_text(engine: &dyn Engine) {
 }
 
 pub fn shared_memory_is_bounded_and_comes_back(engine: &dyn Engine) {
-    struct Room { used: AtomicUsize, limit: usize }
-    impl MemoryBudget for Room {
-        fn try_reserve(&self, bytes: usize) -> bool {
-            self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(bytes).filter(|used| *used <= self.limit)).is_ok()
-        }
-        fn release(&self, bytes: usize) { self.used.fetch_sub(bytes, Ordering::Relaxed); }
-    }
-    let room = Arc::new(Room { used: AtomicUsize::new(0), limit: 20 << 20 });
-    let used = || room.used.load(Ordering::Relaxed);
+    let room = Arc::new(Room { limit: (20 << 20).into(), ..Room::default() });
+    let used = || room.used();
     let open = || Script::with(engine, Vec::new(), With { limits: Limits { memory_bytes: 16 << 20, ..Limits::default() }, memory: Some(room.clone()), ..With::default() });
     let (mut first, mut second) = (open(), open());
     assert!(used() > 0);

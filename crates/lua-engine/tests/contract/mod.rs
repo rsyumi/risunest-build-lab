@@ -2,10 +2,11 @@
 //! `#[macro_use] mod contract` and calls `contract_tests!` with its engine.
 pub mod calls;
 pub mod functions;
+pub mod json;
 pub mod promises;
 pub mod values;
 use risunest_lua_engine::{Call, Cancellation, Engine, Function, Limits, MemoryBudget, Outcome, Runtime, Scalar, Services, Setup};
-use std::{sync::Arc, time::Duration};
+use std::{sync::{atomic::{AtomicUsize, Ordering}, Arc}, time::Duration};
 
 macro_rules! contract_tests {
     ($engine:expr) => {
@@ -23,6 +24,9 @@ macro_rules! contract_tests {
             tables_keep_their_shape_and_are_copies, prototypes_are_read_and_not_copied, null_is_the_page_s_null,
             an_error_in_a_key_can_be_caught, the_app_admits_what_it_holds, results_too_large_for_the_memory_end_the_script,
             keys_compare_as_js_does, texts_keep_their_units);
+        contract_tests!($engine, json: the_engine_answers_ordinary_json_as_the_library_does, the_library_gets_all_other_json,
+            json_by_chance_is_the_same, what_a_script_replaced_reaches_the_library, a_finalizer_can_change_what_is_encoded,
+            a_long_json_call_stops_in_its_middle, json_takes_no_more_memory_than_the_library);
         contract_tests!($engine, promises: values_and_promises_act_as_the_recorded_scripts_did);
     };
     ($engine:expr, $part:ident: $($name:ident),*) => { $(#[test] fn $name() { contract::$part::$name($engine); })* };
@@ -38,14 +42,35 @@ pub fn text(value: &str) -> Scalar { Scalar::String(value.into()) }
 pub struct Script(pub Box<dyn Runtime>);
 
 #[derive(Default)]
-pub struct With { pub limits: Limits, pub services: Services, pub memory: Option<Arc<dyn MemoryBudget>> }
+pub struct With {
+    pub limits: Limits,
+    pub services: Services,
+    pub memory: Option<Arc<dyn MemoryBudget>>,
+    pub modules: &'static [(&'static str, &'static str)],
+}
+
+/// Shared memory with a limit that a test can move.
+#[derive(Default)]
+pub struct Room { pub used: AtomicUsize, pub limit: AtomicUsize }
+
+impl Room {
+    pub fn used(&self) -> usize { self.used.load(Ordering::Relaxed) }
+}
+
+impl MemoryBudget for Room {
+    fn try_reserve(&self, bytes: usize) -> bool {
+        let limit = self.limit.load(Ordering::Relaxed);
+        self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(bytes).filter(|used| *used <= limit)).is_ok()
+    }
+    fn release(&self, bytes: usize) { self.used.fetch_sub(bytes, Ordering::Relaxed); }
+}
 
 impl Script {
     pub fn open(engine: &dyn Engine, functions: Vec<(&str, Function)>) -> Self { Self::with(engine, functions, With::default()) }
 
     pub fn with(engine: &dyn Engine, functions: Vec<(&str, Function)>, with: With) -> Self {
-        let With { limits, services, memory } = with;
-        Self(engine.open(Setup { limits, memory, modules: &[], functions, packed: false, services }).unwrap())
+        let With { limits, services, memory, modules } = with;
+        Self(engine.open(Setup { limits, memory, modules, functions, packed: false, services }).unwrap())
     }
 
     pub fn load(&mut self, source: &str) {
