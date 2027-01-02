@@ -762,23 +762,33 @@ fn what_an_input_script_made_outlives_a_busy_store_and_the_commit_it_waited_for(
 
 #[test]
 fn what_an_input_script_made_is_refused_once_its_chat_is_another() {
-    for (reason, commit) in [("stale-messages", Some(added_message("char-b", "conv-beta", 3))),
-        ("stale-owner", Some(written(vec![set(&["exists", "conversation", "char-b", "conv-beta"], json!(true))]))), ("stale-authority", None)] {
+    use crate::persistent_store::ConversationMutation;
+    for reason in ["stale-messages", "stale-owner", "missing-conversation", "stale-authority"] {
         let (directory, mut store) = writing_card();
         let said = request(&store, "draft");
-        let before = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
-        let reply = match commit {
-            Some(commit) => run_during(&mut store, &said, elsewhere(&directory, commit)),
-            None => {
-                let mut other = PersistentStore::open(directory.path()).unwrap();
-                run_during(&mut store, &said, move || { bind(&mut other); })
-            }
-        };
+        let chat = |store: &PersistentStore| store.read_conversation("char-b", "conv-beta", None).unwrap().map(|chat| chat.value);
+        let before = chat(&store).unwrap();
+        let (character_id, conversation_id) = ("char-b".to_owned(), "conv-beta".to_owned());
+        let mut conversation = before.clone();
+        let messages = conversation.as_object_mut().unwrap().remove("message").unwrap().as_array().unwrap().clone();
+        let chats = |mutation| WorkingSetCommit { conversations: Some(vec![mutation]), ..Default::default() };
+        let gone = elsewhere(&directory, chats(ConversationMutation::Delete { character_id: character_id.clone(), conversation_id: conversation_id.clone() }));
+        let again = elsewhere(&directory, chats(ConversationMutation::ReplaceRange { character_id, conversation_id, start: 0, delete_count: 0,
+            messages, conversation: Some(conversation), configured_index: Some(0), patch: None }));
+        let added = elsewhere(&directory, added_message("char-b", "conv-beta", 3));
+        let mut other = PersistentStore::open(directory.path()).unwrap();
+        let reply = run_during(&mut store, &said, move || match reason {
+            "stale-messages" => added(),
+            "stale-owner" => { gone(); again() }
+            "missing-conversation" => gone(),
+            _ => { bind(&mut other); }
+        });
         assert_eq!(json!(reply), json!({ "kind": "stale", "reason": reason, "text": "draft!" }));
         assert_eq!(run(&mut store, &said).unwrap(), reply);
-        let after = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
-        assert_eq!((&after["scriptstate"], &after["note"], after["message"].as_array().unwrap().len()),
-            (&before["scriptstate"], &before["note"], if reason == "stale-messages" { 4 } else { 3 }), "{reason}");
+        let count = |chat: &Value| chat["message"].as_array().unwrap().len();
+        assert_eq!(chat(&store).map(|after| (after["scriptstate"].clone(), after["note"].clone(), count(&after))),
+            (reason != "missing-conversation").then(|| (before["scriptstate"].clone(), before["note"].clone(),
+                count(&before) + usize::from(reason == "stale-messages"))), "{reason}");
     }
 }
 

@@ -17097,8 +17097,8 @@
     {
       "path": "src-tauri/src/native_script/input_tests.rs",
       "mode": "100644",
-      "bytes": 85092,
-      "sha256": "68a2e81e6820eb7f0f53e8d95fcd2c0d1e1c841b856197a26e1e8796b9552b3f"
+      "bytes": 86012,
+      "sha256": "6eb564f0afbbfa740e63a3abde5125586ff4fc3af1b7905de616f33faf2a222b"
     },
     {
       "path": "src-tauri/src/native_script/lua_broken_engine_tests.rs",
